@@ -202,14 +202,14 @@ async function openImages(files, images, signal, report) {
 }
 /** Original browser-only canvas utilities. No network, image generation or video codec. */
 export async function runCanvasLab(operation, files = [], values = {}, options) {
-  // The fourth argument is an AbortSignal (as before) or `{ signal, onProgress }`.
-  const { signal, onProgress } = options && typeof options.aborted !== 'boolean' ? options : { signal: options };
+  // The fourth argument is an AbortSignal (as before) or `{ signal, onProgress, pixels }`; `pixels` (a `createGpuPixelProcessor` result) prints on the graphics card.
+  const { signal, onProgress, pixels: processor = null } = options && typeof options.aborted !== 'boolean' ? options : { signal: options };
   const settings = canvasLabSettings(operation, values), report = createProgressReporter(onProgress, { signal }); abort(signal);
   const maximum = operation === 'bento' ? 8 : ['blend', 'transition'].includes(operation) ? 2 : 1;
   if (!Array.isArray(files) || files.length > maximum) throw new Error(`Choose up to ${maximum} images.`);
   if (!files.length && !['poster', 'letter'].includes(operation)) throw new Error('Add an image to start.');
   if (['blend', 'transition'].includes(operation) && files.length !== 2) throw new Error('Choose two images for this composition.');
-  const images = []; let canvas, source, thumb, film, ink, lines, placement, scrim, transition, strip, glitch, print, palette;
+  const images = []; let canvas, source, thumb, film, ink, lines, placement, scrim, transition, strip, glitch, print, palette, pixelBackend;
   try {
     await openImages(files, images, signal, report);
     // Keep each subject in frame; environments without pixel reads stay centred.
@@ -273,7 +273,9 @@ export async function runCanvasLab(operation, files = [], values = {}, options) 
       if (readable(ctx)) try { frame = ctx.getImageData(0, 0, width, height); } catch { frame = null; }
       // A print is made of pixels; drawing an unprinted image here would pass it off as a print.
       if (!frame) throw new Error('This browser cannot read canvas pixels, so the print look cannot be drawn.');
-      printPixels(frame.data, width, height, plan, frame.data); ctx.putImageData(frame, 0, 0);
+      if (processor) { await processor.print(frame.data, width, height, plan, { signal }); pixelBackend = processor.printBackend(plan); }
+      else printPixels(frame.data, width, height, plan, frame.data);
+      abort(signal); ctx.putImageData(frame, 0, 0);
       print = { look: plan.look, scale: plan.scale, amount: plan.amount, seed: plan.seed, ...(plan.look === 'riso' ? { inks: [...plan.inks] } : { ink: plan.ink }), paper: plan.paper };
     } else if (operation === 'palette') {
       // Colors come from the whole photo, not the crop the card shows.
@@ -314,7 +316,7 @@ export async function runCanvasLab(operation, files = [], values = {}, options) 
     abort(signal);
     if (blob.size > 20 * 1024 * 1024) throw new Error('The exported image is too large. Use a smaller composition.');
     report('ready');
-    return { blob, width, height, filename: `optimai-${operation}.png`, ...(ink ? { ink, lines, placement, scrim } : {}), ...(transition ? { transition, strip: strip ?? null } : {}), ...(glitch ? { glitch } : {}), ...(print ? { print } : {}), ...(palette ? { palette } : {}) };
+    return { blob, width, height, filename: `optimai-${operation}.png`, ...(ink ? { ink, lines, placement, scrim } : {}), ...(transition ? { transition, strip: strip ?? null } : {}), ...(glitch ? { glitch } : {}), ...(print ? { print } : {}), ...(pixelBackend ? { pixelBackend } : {}), ...(palette ? { palette } : {}) };
   } finally { images.forEach(image => image.close()); for (const value of [source, thumb, film, canvas]) if (value) value.width = value.height = 1; }
 }
 

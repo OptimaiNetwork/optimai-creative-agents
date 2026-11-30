@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createHash } from 'node:crypto';
-import { bayerMatrix, blueNoiseMatrix, PRINT_DOT_GAIN, PRINT_INK, PRINT_LIMITS, PRINT_LOOKS, PRINT_PAPER, PRINT_STYLES, printPixels, resolvePrint, RISO_INKS, separateDuotone } from '../src/print.mjs';
+import { bayerMatrix, blueNoiseMatrix, PRINT_DOT_GAIN, PRINT_INK, PRINT_LIMITS, PRINT_LOOKS, PRINT_PAPER, PRINT_STYLES, planPrintGrain, printDarkTable, printPixels, printToneLevels, resolvePrint, RISO_INKS, separateDuotone } from '../src/print.mjs';
 
 // Two gradients and a hard vertical edge in blue, so tone, color and edges all reach the print.
 function photo(width, height) {
@@ -114,4 +114,22 @@ test('scale prints chunkier cells, amount mixes over the original and 0 leaves i
   assert.throws(() => printPixels(source, width + 1, height), TypeError);
   assert.throws(() => printPixels([0, 0, 0, 255], 1, 1), TypeError);
   assert.throws(() => printPixels(new Uint8ClampedArray(4), 0, 1), RangeError);
+});
+
+test('the shared print tables: tone stretch, darkness and the seeded grain plan', () => {
+  const histogram = new Uint32Array(256); histogram[40] = 5; histogram[50] = 495; histogram[150] = 495; histogram[200] = 5;
+  const level = printToneLevels(histogram, 1000);
+  assert.equal(level[50], 0, 'the 0.5th percentile maps to black');
+  assert.equal(level[150], 255); assert.equal(level[100], 128); assert.equal(level[200], 255, 'past the 99.5th percentile clips');
+  const flat = new Uint32Array(256); flat[100] = 10;
+  assert.deepEqual([...printToneLevels(flat, 10)], Array.from({ length: 256 }, (_, v) => v), 'a flat frame keeps its tones');
+  const dark = printDarkTable(0.45);
+  assert.equal(dark[0], 255); assert.equal(dark[255], 0); assert.ok(dark[128] < 127, 'midtones are lightened');
+  assert.deepEqual([...printDarkTable(0)].slice(0, 3), [255, 254, 253]);
+  const riso = planPrintGrain('riso', 9, 1200), blue = planPrintGrain('blue-noise', 9, 1200);
+  assert.equal(riso.grains.length, 2); assert.equal(blue.grains.length, 1); assert.equal(planPrintGrain('bayer', 9, 1200).grains.length, 0);
+  assert.deepEqual(blue.grains[0], riso.grains[0], 'one stream: the first tile placement is shared');
+  assert.ok(riso.shift.every(value => Math.abs(value) >= 1 && Math.abs(value) <= 5)); assert.deepEqual([...blue.shift], [0, 0]);
+  assert.deepEqual(planPrintGrain('riso', 9, 1200), riso, 'the same seed, the same plan');
+  for (const { ox, oy, turn } of riso.grains) assert.ok(ox < 64 && oy < 64 && turn < 8);
 });

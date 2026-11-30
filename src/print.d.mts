@@ -38,5 +38,11 @@ export function bayerMatrix(size?: 2 | 4 | 8 | 16): Uint16Array;
 export function blueNoiseMatrix(size?: 16 | 32 | 64): Uint16Array;
 /** Coverages [a, b] (0–1) of two `#rrggbb` inks that best reproduce an [r, g, b] color. */
 export function separateDuotone(color: readonly [number, number, number] | readonly number[], inkA: string, inkB: string): [number, number];
+/** The tone stretch every look starts from: luma between its 0.5th and 99.5th percentiles mapped to 0–255 (a span under 16 stays as is). */
+export function printToneLevels(histogram: ArrayLike<number>, total: number): Uint8Array;
+/** Ink darkness 0–255 for each cell luma 0–255, with `dotGain` midtone lightening applied. */
+export function printDarkTable(dotGain?: number): Uint8Array;
+/** The seeded parts of a print, in stream order: blue-noise tile placements (one for blue-noise, two for riso) and the riso misregistration in pixels. */
+export function planPrintGrain(look: PrintLook, seed: number, width: number): Readonly<{ grains: readonly Readonly<{ ox: number; oy: number; turn: number }>[]; shift: readonly [number, number] }>;
 /** Print an RGBA buffer into `out` (which may be the input). Alpha is kept. */
 export function printPixels<T extends Uint8ClampedArray | Uint8Array = Uint8ClampedArray>(pixels: Uint8ClampedArray | Uint8Array, width: number, height: number, options?: PrintOptions, out?: T): T;

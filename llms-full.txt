@@ -300,6 +300,7 @@ import type { ProgressEvent } from './progress.mjs';
 import type { TextPosition, TextScrim, TitlePlacement } from './text-placement.mjs';
 import type { GlitchEffect } from './glitch.mjs';
 import type { PrintLook, RisoInkPair } from './print.mjs';
+import type { GpuPixelProcessor } from './gpu-pixels.mjs';
 import type { Palette, PaletteSort } from './palette.mjs';
 import type { TransitionDirection, TransitionPace, TransitionStyle } from './transition.mjs';
 /** What Transition Lab drew; `requested` is set when a canvas without pixel reads fell back to a dissolve. */
@@ -317,7 +318,7 @@ export function canvasLabRecipeSettings(templateId: string, values?: Record<stri
 export function canvasLabRecipeValues(templateId: string, settings?: Record<string, unknown>): { values: Record<string, string | number>; extra: Record<string, string | number> };
 export function canvasLabSettings(operation: string, values?: Record<string, string | number>): { operation: string; title: string; color: string; layout: string; ratio: string; treatment: string; amount: number; mix: number; crop: 'smart' | 'center'; ink: 'readable' | 'image' | 'exact'; position: TextPosition; scrim: 'auto' | 'off'; transition: TransitionStyle; direction: TransitionDirection; pace: TransitionPace; effect: GlitchEffect; seed: number; look: PrintLook; inks: RisoInkPair; scale: number; sort: PaletteSort; count: number; frames: number };
 /** The fourth argument is an AbortSignal or `{ signal, onProgress }`; progress stages are prepare → render → frame (transition strip) → export → ready. */
-export function runCanvasLab(operation: string, files?: File[], values?: Record<string, string | number>, options?: AbortSignal | { signal?: AbortSignal; onProgress?: (event: ProgressEvent) => void }): Promise<{blob: Blob; width: number; height: number; filename: string; /** Title color actually drawn (poster and letter). */ ink?: string; /** Title lines as drawn (poster and letter). */ lines?: string[]; /** Where the title block was drawn (poster and letter). */ placement?: TitlePlacement; /** Scrim drawn behind the title, or null (poster and letter). */ scrim?: TextScrim | null; /** Transition drawn (transition only). */ transition?: DrawnTransition; /** Preview strip, or null when `frames` is 0 or pixels cannot be read (transition only). */ strip?: TransitionStrip | null; /** Glitch drawn, with the seed that reproduces it (glitch only). */ glitch?: DrawnGlitch; /** Print drawn, with the seed that reproduces its grain (print only). */ print?: DrawnPrint; /** Named swatches and roles pulled from the whole photo; pass it to `paletteFiles` for CSS, JSON, ASE and GPL (palette only). */ palette?: Palette}>;
+export function runCanvasLab(operation: string, files?: File[], values?: Record<string, string | number>, options?: AbortSignal | { signal?: AbortSignal; onProgress?: (event: ProgressEvent) => void; /** A `createGpuPixelProcessor` result: Print Lab's riso, halftone, Bayer and blue-noise looks run on the graphics card. */ pixels?: GpuPixelProcessor | null }): Promise<{blob: Blob; width: number; height: number; filename: string; /** Title color actually drawn (poster and letter). */ ink?: string; /** Title lines as drawn (poster and letter). */ lines?: string[]; /** Where the title block was drawn (poster and letter). */ placement?: TitlePlacement; /** Scrim drawn behind the title, or null (poster and letter). */ scrim?: TextScrim | null; /** Transition drawn (transition only). */ transition?: DrawnTransition; /** Preview strip, or null when `frames` is 0 or pixels cannot be read (transition only). */ strip?: TransitionStrip | null; /** Glitch drawn, with the seed that reproduces it (glitch only). */ glitch?: DrawnGlitch; /** Print drawn, with the seed that reproduces its grain (print only). */ print?: DrawnPrint; /** Where the print ran when a pixel processor was passed: `webgpu`, or `cpu` for error diffusion and after a fallback (print only). */ pixelBackend?: 'webgpu' | 'cpu'; /** Named swatches and roles pulled from the whole photo; pass it to `paletteFiles` for CSS, JSON, ASE and GPL (palette only). */ palette?: Palette}>;
 /** A Transition Lab clip ready for frame-by-frame export. */
 export type TransitionClip = Readonly<{
   canvas: HTMLCanvasElement; width: number; height: number; seconds: number;
@@ -1216,6 +1217,12 @@ export function bayerMatrix(size?: 2 | 4 | 8 | 16): Uint16Array;
 export function blueNoiseMatrix(size?: 16 | 32 | 64): Uint16Array;
 /** Coverages [a, b] (0–1) of two `#rrggbb` inks that best reproduce an [r, g, b] color. */
 export function separateDuotone(color: readonly [number, number, number] | readonly number[], inkA: string, inkB: string): [number, number];
+/** The tone stretch every look starts from: luma between its 0.5th and 99.5th percentiles mapped to 0–255 (a span under 16 stays as is). */
+export function printToneLevels(histogram: ArrayLike<number>, total: number): Uint8Array;
+/** Ink darkness 0–255 for each cell luma 0–255, with `dotGain` midtone lightening applied. */
+export function printDarkTable(dotGain?: number): Uint8Array;
+/** The seeded parts of a print, in stream order: blue-noise tile placements (one for blue-noise, two for riso) and the riso misregistration in pixels. */
+export function planPrintGrain(look: PrintLook, seed: number, width: number): Readonly<{ grains: readonly Readonly<{ ox: number; oy: number; turn: number }>[]; shift: readonly [number, number] }>;
 /** Print an RGBA buffer into `out` (which may be the input). Alpha is kept. */
 export function printPixels<T extends Uint8ClampedArray | Uint8Array = Uint8ClampedArray>(pixels: Uint8ClampedArray | Uint8Array, width: number, height: number, options?: PrintOptions, out?: T): T;
 ```
@@ -1639,6 +1646,7 @@ Declared in `src/gpu-pixels.d.mts`, implemented in `src/gpu-pixels.mjs`.
 ```ts
 import type { GradePreset, GradeSettings, ResolvedGrade } from './color-grade.mjs';
 import type { CubeLut } from './lut.mjs';
+import type { PrintLook, PrintOptions, PrintSettings } from './print.mjs';
 
 export declare const GPU_PIXEL_LIMITS: Readonly<{ pixels: 16000000; workgroup: 64; dispatch: 65535 }>;
 /** The WGSL compute shader: bindings 0 pixels (RGBA8 as u32), 1 settings, 2 decode table then LUT, 3 encode table. */
@@ -1669,6 +1677,13 @@ export type GpuPixelProcessor = Readonly<{
   gradePixels<T extends Uint8ClampedArray | Uint8Array>(rgba: T, width: number, height: number, grade?: GradePreset | Partial<GradeSettings> | ResolvedGrade, options?: { seed?: number; rows?: [number, number]; signal?: AbortSignal }): Promise<T>;
   /** `applyLut` with the same arguments, resolved when done. */
   applyLut<T extends Uint8ClampedArray | Uint8Array>(rgba: T, width: number, height: number, lut: CubeLut, options?: { amount?: number; rows?: [number, number]; signal?: AbortSignal }): Promise<T>;
+  /**
+   * `printPixels` in place with the same settings and checks; resolves to the same array. Riso, halftone, Bayer and blue noise run on the
+   * graphics card (Bayer and blue noise byte for byte, halftone within one level, riso's ink split in float32); Floyd–Steinberg runs on the CPU.
+   */
+  print<T extends Uint8ClampedArray | Uint8Array>(rgba: T, width: number, height: number, options?: PrintOptions, run?: { signal?: AbortSignal }): Promise<T>;
+  /** Where a print with these settings runs now: `webgpu`, or `cpu` for Floyd–Steinberg and after a fallback. */
+  printBackend(options?: PrintOptions): 'webgpu' | 'cpu';
   /** Free the graphics buffers (and the device, unless it was passed in). */
   destroy(): void;
 }>;
@@ -1682,6 +1697,24 @@ export declare function createGpuPixelProcessor(options?: { gpu?: { requestAdapt
 export declare function gpuPixelSettings(options: { width: number; start?: number; count: number; grade?: ResolvedGrade | null; seed?: number; lut?: CubeLut | null; amount?: number }): { buffer: ArrayBuffer; flags: number };
 /** The `[x, y]` workgroup grid for a pixel count, within the per-dimension dispatch limit. */
 export declare function gpuPixelDispatch(count: number): [number, number];
+/** The print looks `print()` runs on the graphics card; Floyd–Steinberg is serial and runs on the CPU. */
+export declare const GPU_PRINT_LOOKS: readonly Exclude<PrintLook, 'floyd-steinberg'>[];
+/** The WGSL for `print()`: entry points `histogram`, `cells`, `dither`, `rows`, `cols` and `halftone`. */
+export declare const GPU_PRINT_SHADER: string;
+export type GpuPrintPlan = {
+  /** The shader's 192-byte settings block. */
+  buffer: ArrayBuffer;
+  /** Work-buffer size in 32-bit words: a 256-word histogram, then one word per cell or the (width + 1) × (height + 1) summed-area table. */
+  words: number;
+  /** Where the cell bits or the summed-area table start, in words. */
+  base: number;
+  /** Summed-area table words (halftone only, else 0). */
+  satWords: number;
+  /** Compute passes in order, with their workgroup grids. */
+  passes: { entry: 'histogram' | 'cells' | 'dither' | 'rows' | 'cols' | 'halftone'; dispatch: [number, number] }[];
+};
+/** What `print()` hands the shader for one frame. Throws a RangeError for Floyd–Steinberg. */
+export declare function gpuPrintPlan(settings: PrintSettings, width: number, height: number): GpuPrintPlan;
 ```
 
 ### `@optimai/creative-agents/writing-schema`
@@ -2023,9 +2056,10 @@ export declare function compareImages(a: ComparableSource, b: ComparableSource, 
 Declared in `src/benchmark.d.mts`, implemented in `src/benchmark.mjs`.
 
 ```ts
+import type { GpuPixelProcessor } from './gpu-pixels.mjs';
 export declare const BENCHMARK_LIMITS: Readonly<{ minSide: number; maxSide: number; minMs: number; maxMs: number; maxRuns: number }>;
 export declare const BENCHMARK_DEFAULTS: Readonly<{ width: number; height: number; warmup: number; minRuns: number; maxRuns: number; budgetMs: number }>;
-export type BenchmarkOperation = Readonly<{ id: string; title: string; group: 'pixels' | 'text' | 'canvas'; perPixel: boolean; run: (input: unknown) => unknown }>;
+export type BenchmarkOperation = Readonly<{ id: string; title: string; group: 'pixels' | 'gpu' | 'text' | 'canvas'; perPixel: boolean; run: (input: unknown) => unknown }>;
 /** Every operation, in report order. */
 export declare const BENCHMARK_OPERATIONS: readonly BenchmarkOperation[];
 export type BenchmarkStats = Readonly<{ runs: number; min: number; median: number; p95: number; max: number; mean: number }>;
@@ -2037,10 +2071,11 @@ export function createBenchmarkImage(width: number, height: number, shift?: numb
 /** Median, p95, min, max and mean of millisecond samples; throws when none are finite. */
 export function summarizeSamples(samples: readonly number[]): BenchmarkStats;
 /**
- * Time every operation (or `only` a list of ids) with the host's clock. `createCanvas` enables the canvas group.
+ * Time every operation (or `only` a list of ids) with the host's clock. `createCanvas` enables the canvas group; `pixels`
+ * (a `createGpuPixelProcessor` result on WebGPU) enables the GPU group, which is otherwise skipped with a reason.
  * A failing operation is reported with its `error` and never stops the rest; `signal` stops between operations.
  */
-export function runBenchmarks(options: { now: () => number; createCanvas?: (width: number, height: number) => BenchmarkCanvas; only?: readonly string[]; signal?: AbortSignal; onProgress?: (event: { index: number; total: number; id: string }) => void; width?: number; height?: number; warmup?: number; minRuns?: number; maxRuns?: number; budgetMs?: number }): Promise<BenchmarkReport>;
+export function runBenchmarks(options: { now: () => number; createCanvas?: (width: number, height: number) => BenchmarkCanvas; pixels?: GpuPixelProcessor | null; only?: readonly string[]; signal?: AbortSignal; onProgress?: (event: { index: number; total: number; id: string }) => void; width?: number; height?: number; warmup?: number; minRuns?: number; maxRuns?: number; budgetMs?: number }): Promise<BenchmarkReport>;
 export type BenchmarkDevice = Readonly<{ browser: string | null; platform: string | null; cores: number | null; memoryGb: number | null; pixelRatio: number | null }>;
 /** The few device facts a report shows, from a `navigator`-like object. */
 export function describeBenchmarkDevice(nav?: Record<string, any>, extras?: { pixelRatio?: number }): BenchmarkDevice;
@@ -3007,6 +3042,19 @@ pixels.destroy();
 
 `runLocalTool('image-filter', files, values, signal, { pixels })` hands Image Finish's grade and LUT to such a processor in one call, and reports `output.pixelBackend`.
 
+##### Print looks on the graphics card
+
+The same processor runs Print Shop's looks: `print(rgba, width, height, options)` is `printPixels` in place, with the same settings and the same checks.
+
+```js
+const pixels = await createGpuPixelProcessor();
+await pixels.print(frame.data, width, height, { look: 'riso duotone', inks: 'orange + teal', seed: 9 });
+pixels.printBackend({ look: 'error diffusion' });           // 'cpu': Floyd–Steinberg is serial and stays on the CPU
+await runCanvasLab('print', files, values, { signal, pixels }); // Print Shop on the GPU; output.pixelBackend says where
+```
+
+A histogram pass comes back first (1 KB), so the tone stretch and the dot-gain darkness use the CPU's own tables. Cell and pixel passes then work in integer maths, and halftone builds an integer summed-area table on the card. **Bayer and blue noise match the CPU byte for byte, and so does riso for real ink pairs.** Riso's ink split is float32 on the card, so two inks that are almost the same colour can flip a rare cell. Halftone dot edges are float32 too, and stay within one level. In headless Chrome on an Apple GPU, a 12-megapixel print took 30–50 ms per look with upload and read-back included, against 0.6–1 s on the CPU. Floyd–Steinberg carries its error from cell to cell, so `print()` runs it on the CPU. A failed pass is redone on the CPU too, unless `fallback` is `false`. `planPrintGrain`, `printToneLevels` and `printDarkTable` from `print` are the shared steps both paths use.
+
 ##### Readable titles and image palettes
 
 A title color that reads on a dark photo can vanish on a bright one. Poster Lab, Letter Pose and Title Frame sample the composition behind the title block (a thumbnail of at most 64 pixels), find its dominant colors, and check the ink against every color that covers at least 5% of that area. The `ink` setting chooses what happens:
@@ -3843,7 +3891,7 @@ A broader host can add these reviewed runtime adapters:
 | --- | --- | --- |
 | Original image processing | `browser-runtime` → `runLocalTool` | PNG; selected PNG/JPEG/WebP files and bounded settings |
 | Additional composition | `canvas-lab` → `canvasLabRecipeSettings`, `runCanvasLab` | PNG and the title ink, lines, placement and scrim, transition, glitch seed, print look or palette actually drawn; normalize defaults, canonical settings and saved v1 aliases |
-| Color | `color` → `pickLegibleColor`, `analyzeImageColors`, `dominantColors`, `mixColors`; `color-grade` → `gradePixels`, `resolveGrade`, `gradeColor`; `lut` → `parseCubeLut`, `applyLut`, `filmLut`, `lutColor`; `gpu-pixels` → `createGpuPixelProcessor` | OKLab/OKLCH conversions, WCAG contrast, readable ink, deterministic image palettes, a per-pixel OKLab grade and strict `.cube` LUTs; Node and browser. `gpu-pixels` runs the grade and LUT on WebGPU (within one level of the CPU) and falls back to the CPU by itself |
+| Color | `color` → `pickLegibleColor`, `analyzeImageColors`, `dominantColors`, `mixColors`; `color-grade` → `gradePixels`, `resolveGrade`, `gradeColor`; `lut` → `parseCubeLut`, `applyLut`, `filmLut`, `lutColor`; `gpu-pixels` → `createGpuPixelProcessor` (grade, LUT and `print`) | OKLab/OKLCH conversions, WCAG contrast, readable ink, deterministic image palettes, a per-pixel OKLab grade and strict `.cube` LUTs; Node and browser. `gpu-pixels` runs the grade, LUT and Print Shop's riso, halftone, Bayer and blue-noise looks on WebGPU (grade and LUT within one level, Bayer and blue noise byte for byte) and falls back to the CPU by itself |
 | Transitions | `transition` → `composeTransition`, `resolveTransition`, `transitionProgress`, `transitionTimes`, `transitionClipTime`; `canvas-lab` → `createTransitionClip` | Wipe, iris, light-key, push and dissolve frames between two RGBA buffers with eased time and feathered edges; a Transition Lab video clip that holds each shot and draws any frame; Node and browser |
 | Glitch | `glitch` → `glitchPixels`, `planGlitch`, `randomGlitchSeed`, `mulberry32` | Seeded block, colour-trail and echo glitches on an RGBA buffer, identical bytes for the same seed; Node and browser |
 | Color palettes | `palette` → `pullPalette`, `buildPalette`, `paletteFiles`, `paletteCss`, `paletteJson`, `paletteAse`, `paletteGpl`, `readAse`, `colorName` | Named OKLCH swatches with background, text and accent roles from RGBA pixels or any swatch list; CSS custom properties, JSON, Adobe Swatch Exchange and GIMP palette files, and `.ase` import; Node and browser |

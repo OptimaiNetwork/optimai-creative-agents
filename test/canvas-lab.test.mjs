@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { printPixels } from '../src/print.mjs';
 import { createHash } from 'node:crypto';
 import { AGENT_CATALOG } from '../src/index.mjs';
 import { CANVAS_LAB_AGENTS, canvasLabRecipeSettings, canvasLabRecipeValues, canvasLabSettings, createTransitionClip, runCanvasLab } from '../src/canvas-lab.mjs';
@@ -478,6 +479,20 @@ test('Print Shop prints a saved recipe on paper and reproduces its grain from th
   assert.ok(untouched.every((value, index) => index % 4 === 3 || value === untouched[0]), 'amount 0 leaves the image as it was');
   assert.ok(h.calls.canvases.every(value => value.width <= 1 && value.height <= 1));
   assert.equal(h.calls.network, 0);
+}, { context: pixelContext }));
+test('Print Shop hands the frame to a pixel processor and says where it printed', async () => canvasHarness(async h => {
+  const calls = [], processor = {
+    backend: 'webgpu',
+    printBackend: plan => plan.look === 'floyd-steinberg' ? 'cpu' : 'webgpu',
+    async print(data, width, height, plan, run) { calls.push({ width, height, look: plan.look, seed: plan.seed, signal: run.signal }); printPixels(data, width, height, plan, data); return data; },
+  };
+  const controller = new AbortController(), output = await runCanvasLab('print', [image()], { look: 'ordered dither', seed: 4 }, { signal: controller.signal, pixels: processor });
+  assert.equal(output.pixelBackend, 'webgpu');
+  assert.deepEqual(calls, [{ width: 1200, height: 1500, look: 'bayer', seed: 4, signal: controller.signal }]);
+  assert.equal(h.calls.put.filter(call => call.image.width === 1200).length, 1, 'the printed frame is drawn once');
+  assert.equal((await runCanvasLab('print', [image()], { look: 'error diffusion' }, { pixels: processor })).pixelBackend, 'cpu');
+  assert.equal((await runCanvasLab('print', [image()], { look: 'riso duotone' })).pixelBackend, undefined, 'without a processor nothing changes');
+  assert.equal((await runCanvasLab('poster', [image()], { title: 'A' }, { pixels: processor })).pixelBackend, undefined);
 }, { context: pixelContext }));
 // A photo that is 70% brick red on the left and 30% blue on the right, at any read size.
 const twoTone = (canvas, context) => Object.assign(context, {

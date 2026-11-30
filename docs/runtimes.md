@@ -162,6 +162,19 @@ pixels.destroy();
 
 `runLocalTool('image-filter', files, values, signal, { pixels })` hands Image Finish's grade and LUT to such a processor in one call, and reports `output.pixelBackend`.
 
+### Print looks on the graphics card
+
+The same processor runs Print Shop's looks: `print(rgba, width, height, options)` is `printPixels` in place, with the same settings and the same checks.
+
+```js
+const pixels = await createGpuPixelProcessor();
+await pixels.print(frame.data, width, height, { look: 'riso duotone', inks: 'orange + teal', seed: 9 });
+pixels.printBackend({ look: 'error diffusion' });           // 'cpu': Floyd–Steinberg is serial and stays on the CPU
+await runCanvasLab('print', files, values, { signal, pixels }); // Print Shop on the GPU; output.pixelBackend says where
+```
+
+A histogram pass comes back first (1 KB), so the tone stretch and the dot-gain darkness use the CPU's own tables. Cell and pixel passes then work in integer maths, and halftone builds an integer summed-area table on the card. **Bayer and blue noise match the CPU byte for byte, and so does riso for real ink pairs.** Riso's ink split is float32 on the card, so two inks that are almost the same colour can flip a rare cell. Halftone dot edges are float32 too, and stay within one level. In headless Chrome on an Apple GPU, a 12-megapixel print took 30–50 ms per look with upload and read-back included, against 0.6–1 s on the CPU. Floyd–Steinberg carries its error from cell to cell, so `print()` runs it on the CPU. A failed pass is redone on the CPU too, unless `fallback` is `false`. `planPrintGrain`, `printToneLevels` and `printDarkTable` from `print` are the shared steps both paths use.
+
 ### Readable titles and image palettes
 
 A title color that reads on a dark photo can vanish on a bright one. Poster Lab, Letter Pose and Title Frame sample the composition behind the title block (a thumbnail of at most 64 pixels), find its dominant colors, and check the ink against every color that covers at least 5% of that area. The `ink` setting chooses what happens:

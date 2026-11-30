@@ -9,9 +9,16 @@
  * within one level per channel (float32 rounding); alpha is never touched.
  * Where WebGPU is missing, refused or lost, the processor runs the CPU functions
  * instead and says why (`backend`, `reason`), so callers never branch.
+ *
+ * `print()` runs the `print` module's per-cell looks (Bayer, blue noise, riso and
+ * halftone) the same way: a histogram pass, then the CPU's own tone and darkness
+ * tables, then cell and pixel passes in integer math. Bayer and blue noise come
+ * back byte for byte; riso's ink split and halftone's dot edges are float32, so a
+ * rare cell or edge pixel differs. Floyd–Steinberg is serial and stays on the CPU.
  */
 import { GRADE_LIMITS, gradePixels, isIdentityGrade, resolveGrade } from './color-grade.mjs';
 import { applyLut } from './lut.mjs';
+import { bayerMatrix, blueNoiseMatrix, planPrintGrain, printDarkTable, printPixels, printToneLevels, resolvePrint } from './print.mjs';
 
 export const GPU_PIXEL_LIMITS = Object.freeze({ pixels: 16_000_000, workgroup: 64, dispatch: 65535 });
 
@@ -140,6 +147,179 @@ export function gpuPixelDispatch(count) {
   return [x, Math.ceil(groups / x)];
 }
 
+/** The looks `print()` runs on the graphics card; the rest (Floyd–Steinberg) run on the CPU. */
+export const GPU_PRINT_LOOKS = Object.freeze(['riso', 'halftone', 'bayer', 'blue-noise']);
+const LOOK_CODE = Object.freeze({ bayer: 0, 'blue-noise': 1, riso: 2, halftone: 3 });
+// Words of the print tables buffer: tone levels, darkness, the 8×8 Bayer matrix, the 64×64 blue-noise tile.
+const TABLE = Object.freeze({ level: 0, dark: 256, bayer: 512, noise: 576, words: 576 + 4096 });
+
+/**
+ * WGSL for `print()`: entry points `histogram`, `cells` and `dither` (Bayer, blue noise, riso), or `histogram`, `rows`,
+ * `cols` and `halftone`. Bindings 0 pixels (rgba8 as u32), 1 settings, 2 work (histogram, then cell bits or the summed-area table), 3 tables.
+ */
+export const GPU_PRINT_SHADER = /* wgsl */ `
+struct Print {
+  width: u32, height: u32, gw: u32, gh: u32,
+  look: u32, scale: u32, cell: u32, mix: u32,
+  count: u32, cells: u32, base: u32, stride: u32,
+  ink: vec4<u32>, paper: vec4<u32>, inkB: vec4<u32>,
+  grainA: vec4<u32>, grainB: vec4<u32>, shift: vec4<i32>,
+  absA: vec4<f32>, absB: vec4<f32>, dots: vec4<f32>,
+};
+@group(0) @binding(0) var<storage, read_write> pixels: array<u32>;
+@group(0) @binding(1) var<uniform> p: Print;
+@group(0) @binding(2) var<storage, read_write> work: array<atomic<u32>>;
+@group(0) @binding(3) var<storage, read> tables: array<u32>;
+var<workgroup> bins: array<atomic<u32>, 256>;
+
+fn id(wg: vec3<u32>, li: u32, groups: vec3<u32>) -> u32 { return (wg.y * groups.x + wg.x) * 64u + li; }
+fn luma(word: u32) -> u32 { return (54u * (word & 255u) + 183u * ((word >> 8u) & 255u) + 19u * ((word >> 16u) & 255u) + 128u) >> 8u; }
+fn level(v: u32) -> u32 { return tables[${TABLE.level}u + v]; }
+fn gain(x: f32) -> f32 { return x * (1.0 - p.absA.w) + x * x * p.absA.w; }
+fn grain(x: u32, y: u32, g: vec4<u32>) -> u32 {
+  var u = (x + g.x) & 63u; var v = (y + g.y) & 63u;
+  if ((g.z & 1u) != 0u) { u = 63u - u; }
+  if ((g.z & 2u) != 0u) { v = 63u - v; }
+  if ((g.z & 4u) != 0u) { let t = u; u = v; v = t; }
+  return tables[${TABLE.noise}u + v * 64u + u];
+}
+fn mixed(word: u32, printed: vec3<u32>) -> u32 {
+  var out = word & 0xff000000u;
+  for (var k = 0u; k < 3u; k = k + 1u) {
+    let o = i32((word >> (k * 8u)) & 255u);
+    out = out | (u32(o + (((i32(printed[k]) - o) * i32(p.mix) + 128) >> 8u)) << (k * 8u));
+  }
+  return out;
+}
+
+@compute @workgroup_size(64)
+fn histogram(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocation_index) li: u32, @builtin(num_workgroups) groups: vec3<u32>) {
+  for (var k = 0u; k < 4u; k = k + 1u) { atomicStore(&bins[li + k * 64u], 0u); }
+  workgroupBarrier();
+  let index = id(wg, li, groups);
+  if (index < p.count) { atomicAdd(&bins[luma(pixels[index])], 1u); }
+  workgroupBarrier();
+  for (var k = 0u; k < 4u; k = k + 1u) { let n = atomicLoad(&bins[li + k * 64u]); if (n != 0u) { atomicAdd(&work[li + k * 64u], n); } }
+}
+
+// One thread per cell: its mean colour (rounded like the CPU), then the ink bits.
+fn duotone(c: vec3<f32>) -> vec2<f32> {
+  let t = vec3<f32>(1.0) - c / 255.0; let A = p.absA.xyz; let B = p.absB.xyz;
+  let aa = p.dots.x; let bb = p.dots.y; let ab = p.dots.z; let det = p.dots.w;
+  let at = dot(A, t); let bt = dot(B, t);
+  var a = 0.0; var b = 0.0;
+  if (det > 1e-9) { a = (at * bb - bt * ab) / det; b = (bt * aa - at * ab) / det; } else if (bb > 0.0) { b = bt / bb; }
+  if (a < 0.0 || a > 1.0) { a = clamp(a, 0.0, 1.0); b = select(0.0, clamp((bt - a * ab) / bb, 0.0, 1.0), bb > 0.0); }
+  else if (b < 0.0 || b > 1.0) { b = clamp(b, 0.0, 1.0); a = select(0.0, clamp((at - b * ab) / aa, 0.0, 1.0), aa > 0.0); }
+  return vec2<f32>(a, b);
+}
+@compute @workgroup_size(64)
+fn cells(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocation_index) li: u32, @builtin(num_workgroups) groups: vec3<u32>) {
+  let cell = id(wg, li, groups);
+  if (cell >= p.cells) { return; }
+  let gx = cell % p.gw; let gy = cell / p.gw;
+  let x0 = gx * p.scale; let y0 = gy * p.scale; let x1 = min(x0 + p.scale, p.width); let y1 = min(y0 + p.scale, p.height);
+  var sum = vec3<u32>(0u);
+  for (var y = y0; y < y1; y = y + 1u) { for (var x = x0; x < x1; x = x + 1u) {
+    let w = pixels[y * p.width + x];
+    sum = sum + vec3<u32>(level(w & 255u), level((w >> 8u) & 255u), level((w >> 16u) & 255u));
+  } }
+  let count = (x1 - x0) * (y1 - y0);
+  let mean = (sum + vec3<u32>(count >> 1u)) / count;
+  var bits = 0u;
+  if (p.look == 2u) {
+    let c = duotone(vec3<f32>(mean));
+    if (u32(floor(gain(c.x) * 4096.0 + 0.5)) > grain(gx, gy, p.grainA)) { bits = 1u; }
+    if (u32(floor(gain(c.y) * 4096.0 + 0.5)) > grain(gx, gy, p.grainB)) { bits = bits | 2u; }
+  } else {
+    let dark = tables[${TABLE.dark}u + ((54u * mean.x + 183u * mean.y + 19u * mean.z + 128u) >> 8u)];
+    if (p.look == 0u) { bits = select(0u, 1u, dark * 64u > tables[${TABLE.bayer}u + (gy & 7u) * 8u + (gx & 7u)] * 255u + 127u); }
+    else { bits = select(0u, 1u, dark * 4096u > grain(gx, gy, p.grainA) * 255u + 127u); }
+  }
+  atomicStore(&work[p.base + cell], bits);
+}
+fn multiply(c: vec3<u32>, ink: vec3<u32>) -> vec3<u32> { return (c * ink + vec3<u32>(127u)) / 255u; }
+@compute @workgroup_size(64)
+fn dither(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocation_index) li: u32, @builtin(num_workgroups) groups: vec3<u32>) {
+  let index = id(wg, li, groups);
+  if (index >= p.count) { return; }
+  let x = index % p.width; let y = index / p.width;
+  let own = atomicLoad(&work[p.base + (y / p.scale) * p.gw + x / p.scale]);
+  var printed = p.paper.xyz;
+  if (p.look == 2u) {
+    // The first ink is printed off register, as on a stencil drum.
+    let sx = u32(clamp(i32(x) - p.shift.x, 0, i32(p.width) - 1)); let sy = u32(clamp(i32(y) - p.shift.y, 0, i32(p.height) - 1));
+    if ((atomicLoad(&work[p.base + (sy / p.scale) * p.gw + sx / p.scale]) & 1u) != 0u) { printed = multiply(printed, p.ink.xyz); }
+    if ((own & 2u) != 0u) { printed = multiply(printed, p.inkB.xyz); }
+  } else if (own != 0u) { printed = p.ink.xyz; }
+  pixels[index] = mixed(pixels[index], printed);
+}
+
+// Halftone: an integer summed-area table of the levelled luma (rows, then columns), then one thread per pixel for the dots.
+@compute @workgroup_size(64)
+fn rows(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocation_index) li: u32, @builtin(num_workgroups) groups: vec3<u32>) {
+  let y = id(wg, li, groups);
+  if (y >= p.height) { return; }
+  var run = 0u;
+  for (var x = 0u; x < p.width; x = x + 1u) { run = run + level(luma(pixels[y * p.width + x])); atomicStore(&work[p.base + (y + 1u) * p.stride + x + 1u], run); }
+}
+@compute @workgroup_size(64)
+fn cols(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocation_index) li: u32, @builtin(num_workgroups) groups: vec3<u32>) {
+  let x = id(wg, li, groups) + 1u;
+  if (x > p.width) { return; }
+  var run = 0u;
+  for (var y = 1u; y <= p.height; y = y + 1u) { let slot = p.base + y * p.stride + x; run = run + atomicLoad(&work[slot]); atomicStore(&work[slot], run); }
+}
+fn sumAt(x: u32, y: u32) -> u32 { return atomicLoad(&work[p.base + y * p.stride + x]); }
+@compute @workgroup_size(64)
+fn halftone(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocation_index) li: u32, @builtin(num_workgroups) groups: vec3<u32>) {
+  let index = id(wg, li, groups);
+  if (index >= p.count) { return; }
+  let x = index % p.width; let y = index / p.width;
+  let c = 0.70710678118654752; let cell = f32(p.cell); let hw = cell / 2.0; let px = f32(x) + 0.5; let py = f32(y) + 0.5;
+  // Sums before the product: a fused multiply-add would turn a dot centre of exactly 0 into ±1e-7 and grow its box a row.
+  let u = (px + py) * c / cell; let v = (py - px) * c / cell; let cu = floor(u) + 0.5; let cv = floor(v) + 0.5;
+  let cx = (cu - cv) * c * cell; let cy = (cu + cv) * c * cell;
+  let w = i32(p.width); let h = i32(p.height);
+  let x0 = clamp(i32(floor(cx - hw)), 0, w - 1); let y0 = clamp(i32(floor(cy - hw)), 0, h - 1);
+  let x1 = max(x0 + 1, min(w, i32(ceil(cx + hw)))); let y1 = max(y0 + 1, min(h, i32(ceil(cy + hw))));
+  let box = sumAt(u32(x1), u32(y1)) - sumAt(u32(x1), u32(y0)) - sumAt(u32(x0), u32(y1)) + sumAt(u32(x0), u32(y0));
+  // GPU division is not correctly rounded: a white box can come out a hair over 1, and sqrt of the negative would erase the dot.
+  let t = gain(clamp(1.0 - f32(box) / (f32((x1 - x0) * (y1 - y0)) * 255.0), 0.0, 1.0)); let fu = u - cu; let fv = v - cv;
+  var cover = 0.0; let PI = 3.14159265358979;
+  if (t <= 0.5) { cover = sqrt(t / PI) * cell - sqrt(fu * fu + fv * fv) * cell + 0.5; }
+  else { let du = 0.5 - abs(fu); let dv = 0.5 - abs(fv); cover = 1.0 - (sqrt((1.0 - t) / PI) * cell - sqrt(du * du + dv * dv) * cell + 0.5); }
+  let k = i32(floor(clamp(cover, 0.0, 1.0) * 256.0 + 0.5));
+  let ink = vec3<i32>(p.ink.xyz); let paper = vec3<i32>(p.paper.xyz);
+  let printed = vec3<u32>(paper + (((ink - paper) * k + vec3<i32>(128)) >> vec3<u32>(8u)));
+  pixels[index] = mixed(pixels[index], printed);
+}
+`;
+
+const hexRgb = hex => [1, 3, 5].map(index => parseInt(hex.slice(index, index + 2), 16));
+/**
+ * Everything `print()` hands the shader for one frame: the 192-byte settings block, the work-buffer
+ * layout and the dispatch sizes. `settings` is a `resolvePrint` result.
+ */
+export function gpuPrintPlan(settings, width, height) {
+  const { look, scale } = settings, count = width * height;
+  if (!Object.hasOwn(LOOK_CODE, look)) throw new RangeError('Floyd–Steinberg runs on the CPU; the graphics card prints riso, halftone, bayer and blue-noise.');
+  const halftone = look === 'halftone', gw = Math.ceil(width / scale), gh = Math.ceil(height / scale), cells = halftone ? 0 : gw * gh, stride = width + 1;
+  const base = 256, words = base + (halftone ? stride * (height + 1) : cells), grain = planPrintGrain(look, settings.seed, width);
+  const buffer = new ArrayBuffer(192), u = new Uint32Array(buffer), i = new Int32Array(buffer), f = new Float32Array(buffer);
+  const [inkA, inkB] = look === 'riso' ? settings.inks : [settings.ink, settings.ink];
+  u.set([width, height, gw, gh, LOOK_CODE[look], scale, scale * 4, Math.round(settings.amount / 100 * 256), count, cells, base, stride], 0);
+  u.set(hexRgb(inkA), 12); u.set(hexRgb(settings.paper), 16); u.set(hexRgb(inkB), 20);
+  for (const [n, g] of grain.grains.entries()) u.set([g.ox, g.oy, g.turn], 24 + n * 4);
+  i.set(grain.shift, 32);
+  // The CPU's least-squares duotone fit, with its float64 dot products handed over.
+  const A = hexRgb(inkA).map(value => 1 - value / 255), B = hexRgb(inkB).map(value => 1 - value / 255), dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+  const aa = dot(A, A), bb = dot(B, B), ab = dot(A, B);
+  f.set([...A, settings.dotGain, ...B, 0, aa, bb, ab, aa * bb - ab * ab], 36);
+  const passes = halftone ? [['histogram', count], ['rows', height], ['cols', width], ['halftone', count]] : [['histogram', count], ['cells', cells], ['dither', count]];
+  return { buffer, words, base, satWords: halftone ? stride * (height + 1) : 0, passes: passes.map(([entry, threads]) => ({ entry, dispatch: gpuPixelDispatch(threads) })) };
+}
+
 const STORAGE = 0x80, COPY_DST = 0x8, COPY_SRC = 0x4, MAP_READ = 0x1, UNIFORM = 0x40;
 const flagsOf = name => globalThis.GPUBufferUsage?.[name];
 const usage = (...names) => names.reduce((sum, [name, fallback]) => sum | (flagsOf(name) ?? fallback), 0);
@@ -151,7 +331,7 @@ const MAP = () => globalThis.GPUMapMode?.READ ?? MAP_READ;
  * makes GPU failures throw instead of quietly switching to the CPU.
  */
 export async function createGpuPixelProcessor({ gpu = globalThis.navigator?.gpu, device: given, powerPreference = 'high-performance', fallback = true, signal } = {}) {
-  let device = given ?? null, backend = 'cpu', reason = '', pipeline = null, decode = null, encode = null, pixels = null, readback = null, capacity = 0, queue = Promise.resolve(), destroyed = false;
+  let device = given ?? null, printer = null, backend = 'cpu', reason = '', pipeline = null, decode = null, encode = null, pixels = null, readback = null, capacity = 0, queue = Promise.resolve(), destroyed = false;
   const luts = new WeakMap();
   const cpu = why => { if (backend === 'webgpu' || !reason) reason = why; backend = 'cpu'; };
   try {
@@ -215,6 +395,81 @@ export async function createGpuPixelProcessor({ gpu = globalThis.navigator?.gpu,
     finally { uniform.destroy?.(); }
   }
 
+  // Print pipelines, buffers and the fixed Bayer/blue-noise tables are made on the first print.
+  function printKit() {
+    if (printer) return printer;
+    const rw = usage(['STORAGE', STORAGE], ['COPY_DST', COPY_DST]), visibility = globalThis.GPUShaderStage?.COMPUTE ?? 4;
+    const layout = device.createBindGroupLayout({ entries: [{ binding: 0, visibility, buffer: { type: 'storage' } }, { binding: 1, visibility, buffer: { type: 'uniform' } }, { binding: 2, visibility, buffer: { type: 'storage' } }, { binding: 3, visibility, buffer: { type: 'read-only-storage' } }] });
+    const module = device.createShaderModule({ code: GPU_PRINT_SHADER }), pipelineLayout = device.createPipelineLayout({ bindGroupLayouts: [layout] });
+    const pipelines = Object.fromEntries(['histogram', 'cells', 'dither', 'rows', 'cols', 'halftone'].map(entryPoint => [entryPoint, device.createComputePipeline({ layout: pipelineLayout, compute: { module, entryPoint } })]));
+    const tables = device.createBuffer({ size: TABLE.words * 4, usage: rw }), fixed = new Uint32Array(TABLE.words - TABLE.bayer);
+    fixed.set(bayerMatrix(8), 0); fixed.set(blueNoiseMatrix(64), TABLE.noise - TABLE.bayer);
+    device.queue.writeBuffer(tables, TABLE.bayer * 4, fixed);
+    const counts = device.createBuffer({ size: 1024, usage: usage(['MAP_READ', MAP_READ], ['COPY_DST', COPY_DST]) });
+    return printer = { layout, pipelines, tables, counts, work: null, workBytes: 0, uniform: device.createBuffer({ size: 192, usage: usage(['UNIFORM', UNIFORM], ['COPY_DST', COPY_DST]) }) };
+  }
+  async function printOnGpu(rgba, width, height, settings) {
+    const kit = printKit(), plan = gpuPrintPlan(settings, width, height), bytes = width * height * 4, workBytes = Math.ceil(plan.words * 4 / 1_048_576) * 1_048_576;
+    grow(bytes);
+    if (workBytes > kit.workBytes) { kit.work?.destroy?.(); kit.work = device.createBuffer({ size: workBytes, usage: usage(['STORAGE', STORAGE], ['COPY_DST', COPY_DST], ['COPY_SRC', COPY_SRC]) }); kit.workBytes = workBytes; }
+    device.queue.writeBuffer(kit.uniform, 0, plan.buffer);
+    device.queue.writeBuffer(pixels, 0, rgba.subarray(0, bytes));
+    const group = device.createBindGroup({ layout: kit.layout, entries: [{ binding: 0, resource: { buffer: pixels, size: bytes } }, { binding: 1, resource: { buffer: kit.uniform } }, { binding: 2, resource: { buffer: kit.work, size: plan.words * 4 } }, { binding: 3, resource: { buffer: kit.tables } }] });
+    const submit = async (passes, before, after) => {
+      device.pushErrorScope?.('validation');
+      const encoder = device.createCommandEncoder();
+      before?.(encoder);
+      for (const { entry, dispatch } of passes) { const pass = encoder.beginComputePass(); pass.setPipeline(kit.pipelines[entry]); pass.setBindGroup(0, group); pass.dispatchWorkgroups(...dispatch); pass.end(); }
+      after(encoder);
+      device.queue.submit([encoder.finish()]);
+      const failure = await device.popErrorScope?.();
+      if (failure) throw new Error(failure.message || 'The graphics card refused the print pass.');
+    };
+    // 1. The luma histogram comes back (1 KB) so the tone stretch uses the CPU's own table.
+    await submit(plan.passes.slice(0, 1), encoder => encoder.clearBuffer(kit.work, 0, 1024), encoder => encoder.copyBufferToBuffer(kit.work, 0, kit.counts, 0, 1024));
+    await kit.counts.mapAsync(MAP(), 0, 1024);
+    let histogram;
+    try { histogram = new Uint32Array(kit.counts.getMappedRange(0, 1024).slice(0)); }
+    finally { kit.counts.unmap(); }
+    const toned = new Uint32Array(512);
+    toned.set(printToneLevels(histogram, width * height), 0); toned.set(printDarkTable(settings.dotGain), 256);
+    device.queue.writeBuffer(kit.tables, 0, toned);
+    // 2. Cells and pixels (or the summed-area table and dots), then the frame comes back.
+    await submit(plan.passes.slice(1), plan.satWords ? encoder => encoder.clearBuffer(kit.work, plan.base * 4, plan.satWords * 4) : null, encoder => encoder.copyBufferToBuffer(pixels, 0, readback, 0, bytes));
+    await readback.mapAsync(MAP(), 0, bytes);
+    try { rgba.set(new Uint8Array(readback.getMappedRange(0, bytes)), 0); }
+    finally { readback.unmap(); }
+  }
+  // Runs wait their turn in call order; a failed run never blocks the next.
+  function enqueue(task) { const job = queue.then(task); queue = job.catch(() => {}); return job; }
+
+  /**
+   * `printPixels` in place, with the same settings and checks. Riso, halftone, Bayer and blue noise run on the graphics card;
+   * Floyd–Steinberg (serial) and any failure run the CPU function.
+   */
+  function print(rgba, width, height, options = {}, { signal: callSignal } = {}) {
+    try {
+      if (destroyed) throw new Error('This pixel processor was destroyed.');
+      if (!Number.isInteger(width) || !Number.isInteger(height) || width < 1 || height < 1 || width * height > GPU_PIXEL_LIMITS.pixels) throw new RangeError(`Print frames are 1 to ${GPU_PIXEL_LIMITS.pixels} pixels.`);
+      if (!(rgba instanceof Uint8ClampedArray || rgba instanceof Uint8Array) || rgba.length !== width * height * 4) throw new TypeError('Pass RGBA buffers of width × height × 4 bytes.');
+      const settings = resolvePrint(options);
+      return enqueue(async () => {
+        callSignal?.throwIfAborted?.();
+        if (!settings.amount) return rgba;
+        if (backend !== 'webgpu' || !GPU_PRINT_LOOKS.includes(settings.look)) return printPixels(rgba, width, height, settings, rgba);
+        try { await printOnGpu(rgba, width, height, settings); }
+        catch (error) {
+          if (!fallback) throw error;
+          cpu(error?.message || 'The graphics card failed.');
+          return printPixels(rgba, width, height, settings, rgba);
+        }
+        callSignal?.throwIfAborted?.();
+        return rgba;
+      });
+    }
+    catch (error) { return Promise.reject(error); }
+  }
+
   /** Grade, then LUT, in one pass: the order the image runtime uses. Bad arguments reject, like a failed run. */
   function run(...args) {
     try { return begin(...args); }
@@ -232,7 +487,7 @@ export async function createGpuPixelProcessor({ gpu = globalThis.navigator?.gpu,
       if (lut) applyLut(rgba, width, height, lut, { amount, rows: [start, end] });
       return rgba;
     };
-    const job = queue.then(async () => {
+    return enqueue(async () => {
       callSignal?.throwIfAborted?.();
       const idle = (!resolved || isIdentityGrade(resolved)) && !(lut && amount);
       if (idle || start === end) return rgba;
@@ -246,8 +501,6 @@ export async function createGpuPixelProcessor({ gpu = globalThis.navigator?.gpu,
       callSignal?.throwIfAborted?.();
       return rgba;
     });
-    queue = job.catch(() => {});
-    return job;
   }
 
   return Object.freeze({
@@ -256,10 +509,13 @@ export async function createGpuPixelProcessor({ gpu = globalThis.navigator?.gpu,
     run,
     gradePixels: (rgba, width, height, grade = 'original', { seed = 0, rows, signal: s } = {}) => run(rgba, width, height, { grade, seed, rows, signal: s }),
     applyLut: (rgba, width, height, lut, { amount = 1, rows, signal: s } = {}) => run(rgba, width, height, { lut, amount, rows, signal: s }),
+    print,
+    /** Where a print with these settings runs now: `webgpu`, or `cpu` for Floyd–Steinberg and after a fallback. */
+    printBackend: (options = {}) => backend === 'webgpu' && GPU_PRINT_LOOKS.includes(resolvePrint(options).look) ? 'webgpu' : 'cpu',
     destroy() {
       if (destroyed) return;
       destroyed = true;
-      for (const buffer of [pixels, readback, decode, encode]) buffer?.destroy?.();
+      for (const buffer of [pixels, readback, decode, encode, printer?.tables, printer?.counts, printer?.work, printer?.uniform]) buffer?.destroy?.();
       if (!given) device?.destroy?.();
     },
   });

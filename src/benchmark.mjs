@@ -1,5 +1,5 @@
 // Benchmarks: ms/op for the SDK's pixel and canvas operations on this device. Pure measuring code: the host passes the clock and,
-// for the canvas group, a canvas factory, so the same list runs in Node tests, a browser page and a worker.
+// for the canvas group, a canvas factory, and for the GPU group a `createGpuPixelProcessor` result, so the same list runs in Node tests, a browser page and a worker.
 import { gradePixels } from './color-grade.mjs';
 import { applyLut, filmLut } from './lut.mjs';
 import { glitchPixels } from './glitch.mjs';
@@ -48,6 +48,13 @@ const pixelGroup = [
   ['palette', 'Palette · dominant colours (256 px thumbnail)', ({ t }) => dominantColors(t.data, t.width, t.height, { count: 5 })],
   ['compare', 'Compare · SSIM and ΔE', ({ a, b, w, h }) => compareOutputs({ data: a, width: w, height: h }, { data: b, width: w, height: h })],
 ].map(([id, title, run]) => ({ id, title, group: 'pixels', perPixel: !/thumbnail/.test(title), run }));
+// Graphics-card runs time the whole round trip (upload, passes, read-back) on a copy, as a host would see it.
+const gpuGroup = [
+  ['gpu-grade-punchy', 'WebGPU · colour grade punchy', ({ a, w, h, pixels }) => pixels.run(copy(a), w, h, { grade: 'punchy', seed: 1 })],
+  ['gpu-print-riso', 'WebGPU · print riso duotone', ({ a, w, h, pixels }) => pixels.print(copy(a), w, h, { look: 'riso', scale: 2 })],
+  ['gpu-print-halftone', 'WebGPU · print halftone dots', ({ a, w, h, pixels }) => pixels.print(copy(a), w, h, { look: 'halftone', scale: 2 })],
+  ['gpu-print-bayer', 'WebGPU · print ordered dither', ({ a, w, h, pixels }) => pixels.print(copy(a), w, h, { look: 'bayer', scale: 1 })],
+].map(([id, title, run]) => ({ id, title, group: 'gpu', perPixel: true, run }));
 const textOp = { id: 'fit-title', title: 'Typeset · fit a title', group: 'text', perPixel: false, run: () => fitTitle(TITLE, { measure, width: 900, height: 400, maxSize: 160, minSize: 12 }) };
 const canvasGroup = [
   ['canvas-draw-scale', 'Canvas · drawImage downscale + 1 px readback', ({ canvas, source, w, h }) => { const c = canvas.getContext('2d'); c.drawImage(source, 0, 0, w >> 1, h >> 1); c.getImageData(0, 0, 1, 1); }],
@@ -55,9 +62,9 @@ const canvasGroup = [
   ['canvas-write', 'Canvas · putImageData + 1 px readback', ({ canvas, image }) => { const c = canvas.getContext('2d'); c.putImageData(image, 0, 0); c.getImageData(0, 0, 1, 1); }],
 ].map(([id, title, run]) => ({ id, title, group: 'canvas', perPixel: true, run }));
 
-/** Every operation, in report order: `{ id, title, group: 'pixels' | 'text' | 'canvas', perPixel }`. */
-export const BENCHMARK_OPERATIONS = Object.freeze([...pixelGroup, textOp, ...canvasGroup].map(op => Object.freeze({ ...op })));
-const RUNNERS = new Map([...pixelGroup, textOp, ...canvasGroup].map(op => [op.id, op.run]));
+/** Every operation, in report order: `{ id, title, group: 'pixels' | 'gpu' | 'text' | 'canvas', perPixel }`. */
+export const BENCHMARK_OPERATIONS = Object.freeze([...pixelGroup, ...gpuGroup, textOp, ...canvasGroup].map(op => Object.freeze({ ...op })));
+const RUNNERS = new Map([...pixelGroup, ...gpuGroup, textOp, ...canvasGroup].map(op => [op.id, op.run]));
 
 const percentile = (sorted, p) => sorted[Math.min(sorted.length - 1, Math.floor(p * sorted.length))];
 /** Median, p95, min and the rest of a list of millisecond samples. */
@@ -79,11 +86,12 @@ function settings(options = {}) {
 
 /**
  * Time every operation (or `only` a list of ids). `now` is the host clock (`performance.now`); `createCanvas(w, h)` enables the canvas group,
- * which is skipped, with a reason, when it is missing. Each operation runs `warmup` untimed rounds, then at least `minRuns` timed
+ * which is skipped, with a reason, when it is missing. `pixels` (a `createGpuPixelProcessor` result) enables the GPU group, which is
+ * skipped, with the processor's reason, when it is missing or on the CPU. Each operation runs `warmup` untimed rounds, then at least `minRuns` timed
  * rounds and more until `budgetMs` is spent or `maxRuns` is reached. Returns `{ settings, results }`; a failing operation is reported
  * with its `error` and never stops the rest. `onProgress({ index, total, id })` fires before each one; `signal` stops between operations.
  */
-export async function runBenchmarks({ now, createCanvas, only, signal, onProgress, ...options } = {}) {
+export async function runBenchmarks({ now, createCanvas, pixels = null, only, signal, onProgress, ...options } = {}) {
   if (typeof now !== 'function') throw new TypeError('Pass now (for example performance.now.bind(performance)).');
   const config = settings(options), { width: w, height: h } = config;
   const list = BENCHMARK_OPERATIONS.filter(op => !only || only.includes(op.id));
@@ -96,13 +104,14 @@ export async function runBenchmarks({ now, createCanvas, only, signal, onProgres
     if (signal?.aborted) break;
     onProgress?.({ index, total: list.length, id: op.id });
     if (op.group === 'canvas' && typeof createCanvas !== 'function') { results.push(Object.freeze({ id: op.id, title: op.title, group: op.group, skipped: 'No canvas available here.' })); continue; }
+    if (op.group === 'gpu' && pixels?.backend !== 'webgpu') { results.push(Object.freeze({ id: op.id, title: op.title, group: op.group, skipped: pixels ? `WebGPU is not in use here${pixels.reason ? `: ${pixels.reason}` : '.'}` : 'No WebGPU pixel processor was passed.' })); continue; }
     try {
       if (op.group === 'canvas' && !context) {
         const canvas = createCanvas(w, h), source = createCanvas(w, h), image = new ImageData(copy(a), w, h);
         source.getContext('2d').putImageData(image, 0, 0); canvas.getContext('2d').putImageData(image, 0, 0);
         context = { canvas, source, image };
       }
-      const input = { a, b, t, w, h, ...context }, run = RUNNERS.get(op.id), samples = [];
+      const input = { a, b, t, w, h, pixels, ...context }, run = RUNNERS.get(op.id), samples = [];
       for (let i = 0; i < config.warmup; i++) await run(input);
       const started = now();
       while (samples.length < config.maxRuns && (samples.length < config.minRuns || now() - started < config.budgetMs)) {

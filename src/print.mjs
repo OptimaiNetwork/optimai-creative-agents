@@ -122,6 +122,36 @@ export function separateDuotone(color, inkA, inkB) {
 }
 
 /**
+ * The tone stretch every look starts from: a 256-entry table that maps luma between its 0.5th and 99.5th
+ * percentiles (of `total` pixels in `histogram`) to 0–255; nearly flat images (a span under 16) stay as they are.
+ */
+export function printToneLevels(histogram, total) {
+  let low = 0, high = 255;
+  for (let sum = 0, cut = Math.floor(total / 200); low < 255 && (sum += histogram[low]) <= cut;) low++;
+  for (let sum = 0, cut = Math.floor(total / 200); high > 0 && (sum += histogram[high]) <= cut;) high--;
+  const level = new Uint8Array(256);
+  for (let value = 0; value < 256; value++) level[value] = high - low < 16 ? value : Math.max(0, Math.min(255, Math.round((value - low) * 255 / (high - low))));
+  return level;
+}
+/** Ink darkness 0–255 for each cell luma 0–255, with the midtone lightening of `dotGain` applied. */
+export function printDarkTable(dotGain = PRINT_DOT_GAIN) {
+  const gain = x => x * (1 - dotGain) + x * x * dotGain;
+  return Uint8Array.from({ length: 256 }, (_, value) => Math.round(255 * gain(1 - value / 255)));
+}
+/**
+ * The seeded parts of a print, drawn from one mulberry32 stream in a fixed order: one blue-noise tile
+ * placement (`ox`, `oy`, `turn`) for blue-noise, two for riso (first ink, then second), then the riso
+ * misregistration `shift` [x, y] in pixels for a frame `width` wide ([0, 0] for other looks).
+ */
+export function planPrintGrain(look, seed, width) {
+  const random = mulberry32(seed), count = look === 'riso' ? 2 : look === 'blue-noise' ? 1 : 0, grains = [];
+  // A seed moves and turns the blue-noise tile, so each seed grains differently.
+  for (let i = 0; i < count; i++) grains.push(Object.freeze({ ox: Math.floor(random() * 64), oy: Math.floor(random() * 64), turn: Math.floor(random() * 8) }));
+  const shift = () => (random() < .5 ? -1 : 1) * Math.max(1, Math.round(width * (0.0015 + random() * 0.0025)));
+  return Object.freeze({ grains: Object.freeze(grains), shift: Object.freeze(look === 'riso' ? [shift(), shift()] : [0, 0]) });
+}
+
+/**
  * Print `pixels` (RGBA, width × height) into `out` (a new buffer by default; it
  * may be `pixels` itself). Alpha is kept. Returns `out`.
  */
@@ -133,12 +163,8 @@ export function printPixels(pixels, width, height, options = {}, out = new Uint8
   // 1. Tone: luma, stretched between its 0.5th and 99.5th percentiles so flat photos still print with a full range.
   const luma = new Uint8Array(width * height), histogram = new Uint32Array(256);
   for (let index = 0, pixel = 0; pixel < luma.length; pixel++, index += 4) { const value = (54 * pixels[index] + 183 * pixels[index + 1] + 19 * pixels[index + 2] + 128) >> 8; luma[pixel] = value; histogram[value]++; }
-  let low = 0, high = 255;
-  for (let sum = 0, cut = Math.floor(luma.length / 200); low < 255 && (sum += histogram[low]) <= cut;) low++;
-  for (let sum = 0, cut = Math.floor(luma.length / 200); high > 0 && (sum += histogram[high]) <= cut;) high--;
-  const level = new Uint8Array(256);
-  for (let value = 0; value < 256; value++) level[value] = high - low < 16 ? value : Math.max(0, Math.min(255, Math.round((value - low) * 255 / (high - low))));
-  const printed = new Uint8ClampedArray(length), [pr, pg, pb] = rgb(settings.paper), k = settings.dotGain, gain = x => x * (1 - k) + x * x * k;
+  const level = printToneLevels(histogram, luma.length);
+  const printed = new Uint8ClampedArray(length), [pr, pg, pb] = rgb(settings.paper), k = settings.dotGain, gain = x => x * (1 - k) + x * x * k, darkness = printDarkTable(k);
   if (look === 'halftone') halftone(luma, level, width, height, scale * 4, rgb(settings.ink), [pr, pg, pb], gain, printed);
   else {
     // 2. Grid: each scale × scale cell takes its mean color.
@@ -151,20 +177,18 @@ export function printPixels(pixels, width, height, options = {}, out = new Uint8
     for (let cell = 0; cell < cells; cell++) {
       const count = sums[cell * 4 + 3], half = count >> 1;
       for (let channel = 0; channel < 3; channel++) mean[cell * 3 + channel] = Math.floor((sums[cell * 4 + channel] + half) / count);
-      dark[cell] = Math.round(255 * gain(1 - ((54 * mean[cell * 3] + 183 * mean[cell * 3 + 1] + 19 * mean[cell * 3 + 2] + 128) >> 8) / 255));
+      dark[cell] = darkness[(54 * mean[cell * 3] + 183 * mean[cell * 3 + 1] + 19 * mean[cell * 3 + 2] + 128) >> 8];
     }
-    const random = mulberry32(settings.seed), tile = blueNoise(64);
-    // A seed moves and turns the blue-noise tile, so each seed grains differently.
-    const noise = () => { const ox = Math.floor(random() * 64), oy = Math.floor(random() * 64), turn = Math.floor(random() * 8);
-      return (x, y) => { let u = (x + ox) & 63, v = (y + oy) & 63; if (turn & 1) u = 63 - u; if (turn & 2) v = 63 - v; if (turn & 4) [u, v] = [v, u]; return tile[v * 64 + u]; }; };
+    const tile = blueNoise(64), plan = planPrintGrain(look, settings.seed, width), grains = plan.grains.map(({ ox, oy, turn }) =>
+      (x, y) => { let u = (x + ox) & 63, v = (y + oy) & 63; if (turn & 1) u = 63 - u; if (turn & 2) v = 63 - v; if (turn & 4) [u, v] = [v, u]; return tile[v * 64 + u]; });
     if (look === 'riso') {
-      const [inkA, inkB] = settings.inks, a = new Uint8Array(cells), b = new Uint8Array(cells), grainA = noise(), grainB = noise();
+      const [inkA, inkB] = settings.inks, a = new Uint8Array(cells), b = new Uint8Array(cells), [grainA, grainB] = grains;
       for (let cell = 0; cell < cells; cell++) {
         const [ca, cb] = separateDuotone([mean[cell * 3], mean[cell * 3 + 1], mean[cell * 3 + 2]], inkA, inkB), gx = cell % gw, gy = (cell - gx) / gw;
         a[cell] = Math.round(gain(ca) * 4096) > grainA(gx, gy) ? 1 : 0; b[cell] = Math.round(gain(cb) * 4096) > grainB(gx, gy) ? 1 : 0;
       }
       // The first ink is printed slightly off register, as on a stencil drum.
-      const shift = () => (random() < .5 ? -1 : 1) * Math.max(1, Math.round(width * (0.0015 + random() * 0.0025))), mx = shift(), my = shift();
+      const [mx, my] = plan.shift;
       const [ar, ag, ab] = rgb(inkA), [br, bg, bb] = rgb(inkB), multiply = (c, k) => ((c * k + 127) / 255) | 0;
       for (let y = 0; y < height; y++) for (let x = 0; x < width; x++) {
         const sx = Math.min(width - 1, Math.max(0, x - mx)), sy = Math.min(height - 1, Math.max(0, y - my)), index = (y * width + x) * 4;
@@ -176,7 +200,7 @@ export function printPixels(pixels, width, height, options = {}, out = new Uint8
     } else {
       const bits = new Uint8Array(cells);
       if (look === 'bayer') { const matrix = bayerMatrix(8); for (let cell = 0; cell < cells; cell++) { const gx = cell % gw, gy = (cell - gx) / gw; bits[cell] = dark[cell] * 64 > matrix[(gy & 7) * 8 + (gx & 7)] * 255 + 127 ? 1 : 0; } }
-      else if (look === 'blue-noise') { const grain = noise(); for (let cell = 0; cell < cells; cell++) { const gx = cell % gw; bits[cell] = dark[cell] * 4096 > grain(gx, (cell - gx) / gw) * 255 + 127 ? 1 : 0; } }
+      else if (look === 'blue-noise') { const [grain] = grains; for (let cell = 0; cell < cells; cell++) { const gx = cell % gw; bits[cell] = dark[cell] * 4096 > grain(gx, (cell - gx) / gw) * 255 + 127 ? 1 : 0; } }
       else {
         // Floyd–Steinberg in sixteenths, serpentine so the error never streaks one way.
         const error = new Int32Array(cells);

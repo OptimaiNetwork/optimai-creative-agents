@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
-import { GPU_PIXEL_LIMITS, GPU_PIXEL_SHADER, createGpuPixelProcessor, gpuPixelDispatch, gpuPixelSettings } from '../src/gpu-pixels.mjs';
+import { GPU_PIXEL_LIMITS, GPU_PIXEL_SHADER, GPU_PRINT_LOOKS, GPU_PRINT_SHADER, createGpuPixelProcessor, gpuPixelDispatch, gpuPixelSettings, gpuPrintPlan } from '../src/gpu-pixels.mjs';
+import { bayerMatrix, blueNoiseMatrix, planPrintGrain, printDarkTable, printPixels, printToneLevels, resolvePrint } from '../src/print.mjs';
 import { gradePixels, resolveGrade } from '../src/color-grade.mjs';
 import { applyLut, filmLut } from '../src/lut.mjs';
 
@@ -189,4 +190,126 @@ test('the shader uses the same color math as the CPU grade (drift guard)', () =>
   for (const hex of ['0x27d4eb2d', '0x165667b1', '0x85ebca6b', '0xc2b2ae35', '0x9e3779b9']) assert.ok(source.includes(hex) && GPU_PIXEL_SHADER.includes(hex), `grain hash ${hex}`);
   for (const binding of [0, 1, 2, 3]) assert.match(GPU_PIXEL_SHADER, new RegExp(`@binding\\(${binding}\\)`));
   assert.match(GPU_PIXEL_SHADER, /@workgroup_size\(64\)/);
+});
+
+// ── Print on the graphics card ──────────────────────────────────────────────
+
+/**
+ * A fake device for `print()`. Its histogram pass counts luma like the real shader; its last pass stands in for
+ * the shader by printing the uploaded bytes with the CPU function and the settings the test set, so the test sees
+ * which bytes went up, which tables were written and where the result landed.
+ */
+function fakePrintGpu(stand, { failAt = 0 } = {}) {
+  const log = { submits: 0, entries: [], clears: [], tableWrites: [], destroyed: 0 };
+  const buffer = ({ size, usage }) => { const data = new Uint8Array(size), b = { size, usage, data, destroy() { log.destroyed++; }, mapAsync: async () => {}, getMappedRange: (o, n) => data.slice(o, o + n).buffer, unmap() {} }; return b; };
+  let pending = [], tables = null;
+  const device = {
+    lost: new Promise(() => {}),
+    queue: {
+      writeBuffer(target, offset, source) { const bytes = ArrayBuffer.isView(source) ? new Uint8Array(source.buffer, source.byteOffset, source.byteLength) : new Uint8Array(source); target.data.set(bytes, offset); if (target === tables) log.tableWrites.push({ offset, words: bytes.length / 4 }); },
+      submit() { log.submits++; for (const run of pending) run(); pending = []; },
+    },
+    createBuffer(options) { const b = buffer(options); if (options.size === 4672 * 4) tables = b; return b; },
+    createShaderModule: ({ code }) => ({ code }),
+    createBindGroupLayout: options => options,
+    createPipelineLayout: options => options,
+    createComputePipeline: ({ compute }) => ({ entry: compute.entryPoint, getBindGroupLayout: () => ({}) }),
+    createBindGroup: ({ entries }) => ({ entries }),
+    createCommandEncoder() {
+      const steps = [];
+      return {
+        clearBuffer(target, offset, size) { log.clears.push(size); steps.push(() => target.data.fill(0, offset, offset + size)); },
+        beginComputePass() {
+          let entry, group;
+          return { setPipeline(p) { entry = p.entry; }, setBindGroup(_, g) { group = g; }, dispatchWorkgroups() { log.entries.push(entry); const [pixels, settings, work] = group.entries.map(e => e.resource);
+            steps.push(() => {
+              const width = new Uint32Array(settings.buffer.data.buffer)[0], height = new Uint32Array(settings.buffer.data.buffer)[1], words = new Uint32Array(work.buffer.data.buffer), rgba = pixels.buffer.data.subarray(0, pixels.size);
+              if (entry === 'histogram') for (let i = 0; i < rgba.length; i += 4) words[(54 * rgba[i] + 183 * rgba[i + 1] + 19 * rgba[i + 2] + 128) >> 8]++;
+              if (entry === 'dither' || entry === 'halftone') printPixels(rgba, width, height, stand, rgba);
+            }); }, end() {} };
+        },
+        copyBufferToBuffer(from, fromOffset, to, toOffset, size) { steps.push(() => to.data.set(from.data.subarray(fromOffset, fromOffset + size), toOffset)); },
+        finish: () => { pending.push(...steps); return {}; },
+      };
+    },
+    pushErrorScope() {},
+    popErrorScope: async () => log.submits === failAt ? { message: 'Fake print failure.' } : null,
+    destroy() {},
+  };
+  return { gpu: { requestAdapter: async () => ({ requestDevice: async () => device }) }, log, tables: () => tables };
+}
+
+test('without WebGPU print() gives printPixels bytes for every look, in place, with the same refusals', async () => {
+  const processor = await createGpuPixelProcessor({ gpu: null }), pixels = card(61, 37);
+  for (const look of ['riso', 'halftone', 'floyd-steinberg', 'bayer', 'blue-noise']) {
+    const options = { look, scale: 2, seed: 11, amount: 70 }, same = new Uint8ClampedArray(pixels);
+    assert.equal(await processor.print(same, 61, 37, options), same);
+    assert.deepEqual(same, printPixels(pixels, 61, 37, options), look);
+    assert.equal(processor.printBackend(options), 'cpu');
+  }
+  const untouched = new Uint8ClampedArray(pixels);
+  assert.deepEqual(await processor.print(untouched, 61, 37, { amount: 0 }), pixels, 'Amount 0 leaves the frame alone.');
+  await assert.rejects(processor.print(pixels, 61, 37, { look: 'woodcut' }), /supported print look/);
+  await assert.rejects(processor.print(pixels, 61, 37, { scale: 13 }), /scale is a whole number/);
+  await assert.rejects(processor.print(pixels.subarray(4), 61, 37), /width × height × 4/);
+  await assert.rejects(processor.print(pixels, 0, 37), /Print frames are/);
+  const controller = new AbortController(); controller.abort(new Error('Stopped.'));
+  await assert.rejects(processor.print(new Uint8ClampedArray(pixels), 61, 37, {}, { signal: controller.signal }), /Stopped/);
+});
+
+test('the print plan packs the CPU seeds, inks and darkness numbers and sizes the work buffer', () => {
+  const riso = resolvePrint({ look: 'riso', scale: 3, seed: 42, amount: 50, inks: 'orange + teal', dotGain: 0.3 }), plan = gpuPrintPlan(riso, 100, 40);
+  const u = new Uint32Array(plan.buffer), i = new Int32Array(plan.buffer), f = new Float32Array(plan.buffer), grain = planPrintGrain('riso', 42, 100);
+  assert.deepEqual([...u.slice(0, 12)], [100, 40, 34, 14, 2, 3, 12, 128, 4000, 34 * 14, 256, 101]);
+  assert.deepEqual([...u.slice(12, 15)], [0xff, 0x6c, 0x2f]); assert.deepEqual([...u.slice(20, 23)], [0x00, 0x83, 0x8a]); assert.deepEqual([...u.slice(16, 19)], [0xf4, 0xef, 0xe6]);
+  assert.deepEqual([...u.slice(24, 27), ...u.slice(28, 31)], grain.grains.flatMap(g => [g.ox, g.oy, g.turn]));
+  assert.deepEqual([...i.slice(32, 34)], [...grain.shift]);
+  assert.ok(Math.abs(f[39] - 0.3) < 1e-7, 'Dot gain rides with the first ink.');
+  assert.equal(plan.words, 256 + 34 * 14); assert.equal(plan.satWords, 0);
+  assert.deepEqual(plan.passes.map(p => p.entry), ['histogram', 'cells', 'dither']);
+  const dots = gpuPrintPlan(resolvePrint({ look: 'halftone dots', scale: 2 }), 100, 40);
+  assert.deepEqual(dots.passes.map(p => p.entry), ['histogram', 'rows', 'cols', 'halftone']);
+  assert.equal(dots.satWords, 101 * 41); assert.equal(dots.words, 256 + 101 * 41); assert.equal(new Uint32Array(dots.buffer)[6], 8, 'Halftone cells are four times the scale.');
+  assert.deepEqual(dots.passes[1].dispatch, gpuPixelDispatch(40)); assert.deepEqual(dots.passes[2].dispatch, gpuPixelDispatch(100));
+  assert.throws(() => gpuPrintPlan(resolvePrint({ look: 'floyd-steinberg' }), 10, 10), /Floyd–Steinberg runs on the CPU/);
+  assert.deepEqual(GPU_PRINT_LOOKS, ['riso', 'halftone', 'bayer', 'blue-noise']);
+});
+
+test('on WebGPU the histogram comes back, the CPU tone tables go up and the printed frame lands in place', async () => {
+  const options = { look: 'bayer', scale: 2, amount: 80 }, fake = fakePrintGpu(options), processor = await createGpuPixelProcessor({ gpu: fake.gpu });
+  assert.equal(processor.backend, 'webgpu'); assert.equal(processor.printBackend(options), 'webgpu'); assert.equal(processor.printBackend({ look: 'floyd-steinberg' }), 'cpu');
+  const pixels = card(61, 37), out = new Uint8ClampedArray(pixels);
+  assert.equal(await processor.print(out, 61, 37, options), out);
+  assert.deepEqual(out, printPixels(pixels, 61, 37, options));
+  assert.equal(fake.log.submits, 2, 'One submit for the histogram, one for the print.');
+  assert.deepEqual(fake.log.entries, ['histogram', 'cells', 'dither']);
+  const words = new Uint32Array(fake.tables().data.buffer), histogram = new Uint32Array(256);
+  for (let i = 0; i < pixels.length; i += 4) histogram[(54 * pixels[i] + 183 * pixels[i + 1] + 19 * pixels[i + 2] + 128) >> 8]++;
+  assert.deepEqual([...words.slice(0, 256)], [...printToneLevels(histogram, 61 * 37)], 'The tone stretch is the CPU table of the GPU histogram.');
+  assert.deepEqual([...words.slice(256, 512)], [...printDarkTable(0.45)]);
+  assert.deepEqual([...words.slice(512, 576)], [...bayerMatrix(8)]); assert.deepEqual([...words.slice(576)], [...blueNoiseMatrix(64)]);
+  // Halftone clears its summed-area table; Floyd–Steinberg never touches the card.
+  const dots = { look: 'halftone', scale: 1 }, fake2 = fakePrintGpu(dots), second = await createGpuPixelProcessor({ gpu: fake2.gpu }), frame = new Uint8ClampedArray(pixels);
+  await second.print(frame, 61, 37, dots);
+  assert.deepEqual(frame, printPixels(pixels, 61, 37, dots)); assert.deepEqual(fake2.log.entries, ['histogram', 'rows', 'cols', 'halftone']); assert.deepEqual(fake2.log.clears, [1024, 62 * 38 * 4]);
+  const serial = new Uint8ClampedArray(pixels); await second.print(serial, 61, 37, { look: 'floyd-steinberg' });
+  assert.deepEqual(serial, printPixels(pixels, 61, 37, { look: 'floyd-steinberg' })); assert.equal(fake2.log.submits, 2);
+  second.destroy(); await assert.rejects(second.print(frame, 61, 37), /destroyed/);
+});
+
+test('a refused print pass switches to the CPU with exact bytes, unless fallback is off', async () => {
+  const options = { look: 'riso', scale: 1, seed: 5 }, pixels = card(40, 30);
+  for (const failAt of [1, 2]) {
+    const processor = await createGpuPixelProcessor({ gpu: fakePrintGpu(options, { failAt }).gpu }), frame = new Uint8ClampedArray(pixels);
+    await processor.print(frame, 40, 30, options);
+    assert.deepEqual(frame, printPixels(pixels, 40, 30, options), `Failure at submit ${failAt} still prints the CPU bytes.`);
+    assert.equal(processor.backend, 'cpu'); assert.match(processor.reason, /Fake print failure/);
+  }
+  const strict = await createGpuPixelProcessor({ gpu: fakePrintGpu(options, { failAt: 2 }).gpu, fallback: false });
+  await assert.rejects(strict.print(new Uint8ClampedArray(pixels), 40, 30, options), /Fake print failure/);
+});
+
+test('the print shader keeps the CPU constants (drift guard)', () => {
+  for (const text of ['54u * (word & 255u) + 183u', 'dark * 64u >', 'dark * 4096u >', '* 4096.0 + 0.5', '(c * ink + vec3<u32>(127u)) / 255u', '* i32(p.mix) + 128) >> 8u', '(cu - cv) * c * cell', 'sqrt(t / PI) * cell', 'gain(clamp(1.0 - f32(box)']) assert.ok(GPU_PRINT_SHADER.includes(text), text);
+  for (const entry of ['histogram', 'cells', 'dither', 'rows', 'cols', 'halftone']) assert.match(GPU_PRINT_SHADER, new RegExp(`fn ${entry}\\(`));
 });

@@ -1,8 +1,11 @@
 // Benchmark page: runs the SDK's operations with this browser's clock and canvas, then shows the table and its Markdown.
 import { describeBenchmarkDevice, formatBenchmarkTable, runBenchmarks } from '../../src/benchmark.mjs';
+import { createGpuPixelProcessor } from '../../src/gpu-pixels.mjs';
 
 const $ = id => document.getElementById(id);
-let controller;
+let controller, pixels;
+// The GPU group runs only where WebGPU exists; elsewhere it is listed as skipped.
+const gpuProcessor = () => pixels ??= 'gpu' in navigator ? createGpuPixelProcessor().catch(() => null) : Promise.resolve(null);
 const createCanvas = (width, height) => Object.assign(document.createElement('canvas'), { width, height });
 const cell = (text) => Object.assign(document.createElement('td'), { textContent: text });
 const num = (value, digits = 2) => value >= 100 ? value.toFixed(0) : value.toFixed(digits);
@@ -12,7 +15,7 @@ async function run() {
   controller = new AbortController();
   $('run').disabled = true; $('stop').disabled = false; $('table').hidden = true; $('markdown').value = '';
   try {
-    const report = await runBenchmarks({ now: () => performance.now(), createCanvas, width, height, signal: controller.signal, onProgress: ({ index, total, id }) => { $('status').textContent = `Running ${index + 1} of ${total}: ${id}`; } });
+    const report = await runBenchmarks({ now: () => performance.now(), createCanvas, pixels: await gpuProcessor(), width, height, signal: controller.signal, onProgress: ({ index, total, id }) => { $('status').textContent = `Running ${index + 1} of ${total}: ${id}`; } });
     const rows = report.results.map(result => {
       const tr = document.createElement('tr'), name = cell(result.title);
       if (result.error || result.skipped) { const note = cell(result.error ?? result.skipped); note.colSpan = 4; tr.append(name, note); }

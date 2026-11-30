@@ -14,7 +14,9 @@ From code, `@optimai/creative-agents/benchmark` does the same:
 
 ```js
 import { runBenchmarks, describeBenchmarkDevice, formatBenchmarkTable } from '@optimai/creative-agents/benchmark';
-const report = await runBenchmarks({ now: () => performance.now(), createCanvas: (w, h) => new OffscreenCanvas(w, h), width: 1920, height: 1080 });
+import { createGpuPixelProcessor } from '@optimai/creative-agents/gpu-pixels';
+const pixels = 'gpu' in navigator ? await createGpuPixelProcessor() : null; // optional: adds the WebGPU group
+const report = await runBenchmarks({ now: () => performance.now(), createCanvas: (w, h) => new OffscreenCanvas(w, h), pixels, width: 1920, height: 1080 });
 console.log(formatBenchmarkTable(report, describeBenchmarkDevice(navigator)));
 ```
 
@@ -23,6 +25,7 @@ console.log(formatBenchmarkTable(report, describeBenchmarkDevice(navigator)));
 - One deterministic RGBA picture (`createBenchmarkImage`) feeds every operation, so devices time identical pixels. Operations that change pixels work on a copy.
 - Each operation runs untimed warm-up rounds, then at least `minRuns` timed rounds and more until `budgetMs` (400 ms) is spent or `maxRuns` (60) is reached. The table shows the **median** and the **p95** (the slow tail); a big gap between them means the device was busy.
 - **Mpx/s** is the image's megapixels divided by the median time, for operations that read the whole picture. The focus map and palette read a 256 px thumbnail, as the SDK does, so they have no Mpx/s.
+- The GPU group (colour grade, riso, halftone and ordered dither on WebGPU) needs a `createGpuPixelProcessor` result on WebGPU (`pixels`); without one, or when it fell back to the CPU, it is skipped and says why. Each round includes the upload and the read-back, the cost a host really pays. The example page passes one wherever `navigator.gpu` exists.
 - The canvas group needs a canvas (`createCanvas`); without one it is skipped and says so. `drawImage` and `putImageData` finish on the GPU later, so each timed round ends with a 1 px read-back to make the cost real.
 - Browsers round timers (Chrome gives 0.1 ms headless, coarser in some privacy modes), so treat anything near 0.1 ms as "too fast to measure".
 - A failing operation is listed with its error and never stops the others.

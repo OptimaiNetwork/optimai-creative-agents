@@ -27,6 +27,7 @@ test('every pixel and text operation really runs, and the canvas group is skippe
   assert.deepEqual(progress, BENCHMARK_OPERATIONS.map(op => op.id));
   for (const result of report.results) {
     if (result.group === 'canvas') { assert.match(result.skipped, /canvas/); continue; }
+    if (result.group === 'gpu') { assert.match(result.skipped, /No WebGPU pixel processor/); continue; }
     assert.equal(result.error, undefined, `${result.id}: ${result.error}`);
     assert.ok(result.runs >= 2 && result.runs <= 3 && result.median > 0);
     assert.equal(typeof result.megapixelsPerSecond, result.group === 'text' || /thumbnail/.test(result.title) ? 'undefined' : 'number');
