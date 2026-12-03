@@ -2,7 +2,7 @@ import type { GradePreset, GradeSettings, ResolvedGrade } from './color-grade.mj
 import type { CubeLut } from './lut.mjs';
 import type { PrintLook, PrintOptions, PrintSettings } from './print.mjs';
 
-export declare const GPU_PIXEL_LIMITS: Readonly<{ pixels: 16000000; workgroup: 64; dispatch: 65535 }>;
+export declare const GPU_PIXEL_LIMITS: Readonly<{ pixels: 16000000; workgroup: 64; dispatch: 65535; side: 8192 }>;
 /** The WGSL compute shader: bindings 0 pixels (RGBA8 as u32), 1 settings, 2 decode table then LUT, 3 encode table. */
 export declare const GPU_PIXEL_SHADER: string;
 
@@ -20,6 +20,25 @@ export type GpuPixelRun = {
   /** Stops a run still waiting in the queue. */
   signal?: AbortSignal;
 };
+/** Anything a camera or video frame comes from: a `VideoFrame` or `<video>` (imported without a copy), a canvas, an `ImageBitmap` or an image. */
+export type GpuFrameSource = { displayWidth: number; displayHeight: number } | { videoWidth: number; videoHeight: number } | { naturalWidth: number; naturalHeight: number } | { width: number; height: number };
+export type GpuFrameOptions = Omit<GpuPixelRun, 'rows'> & {
+  /** The canvas to draw on (resized to the frame). It gets a WebGPU context on the graphics card, or keeps its 2D context; omit it to get the pixels back. */
+  target?: { width: number; height: number; getContext(kind: string, options?: object): any } | null;
+  /** Output size; defaults to the source size. Scaling is a nearest sample. Up to 8192 per side and 16 million pixels. */
+  width?: number;
+  height?: number;
+  /** A print look after the grade and LUT: a look name or `printPixels` options. Riso, halftone, Bayer and blue noise stay on the card. */
+  print?: PrintLook | PrintOptions | null;
+};
+export type GpuFrameResult = Readonly<{
+  /** Where this frame ran. */
+  backend: 'webgpu' | 'cpu';
+  width: number;
+  height: number;
+  /** The RGBA pixels, only when no `target` was passed. */
+  pixels?: Uint8ClampedArray;
+}>;
 export type GpuPixelProcessor = Readonly<{
   /** Where runs go now: `webgpu`, or `cpu` after WebGPU was missing, refused or lost. */
   readonly backend: 'webgpu' | 'cpu';
@@ -36,6 +55,12 @@ export type GpuPixelProcessor = Readonly<{
    * graphics card (Bayer and blue noise byte for byte, halftone within one level, riso's ink split in float32); Floyd–Steinberg runs on the CPU.
    */
   print<T extends Uint8ClampedArray | Uint8Array>(rgba: T, width: number, height: number, options?: PrintOptions, run?: { signal?: AbortSignal }): Promise<T>;
+  /**
+   * One camera or video frame through grade, then LUT, then print, onto `target`. On WebGPU the frame goes source → card → canvas with no
+   * read-back (prints read back a 1 KB histogram; Floyd–Steinberg reads the frame back for the CPU). Queued with `run` and `print`.
+   * After a fallback, a canvas already drawn by the graphics card rejects with `code: 'canvas-taken'`: pass a new canvas.
+   */
+  frame(source: GpuFrameSource, options?: GpuFrameOptions): Promise<GpuFrameResult>;
   /** Where a print with these settings runs now: `webgpu`, or `cpu` for Floyd–Steinberg and after a fallback. */
   printBackend(options?: PrintOptions): 'webgpu' | 'cpu';
   /** Free the graphics buffers (and the device, unless it was passed in). */
@@ -69,3 +94,9 @@ export type GpuPrintPlan = {
 };
 /** What `print()` hands the shader for one frame. Throws a RangeError for Floyd–Steinberg. */
 export declare function gpuPrintPlan(settings: PrintSettings, width: number, height: number): GpuPrintPlan;
+/** WGSL that unpacks a frame into the pixel buffer by nearest sample; `external` reads a `GPUExternalTexture`, otherwise an RGBA8 texture. */
+export declare function gpuFrameShader(external?: boolean): string;
+/** WGSL that draws the pixel buffer onto a WebGPU canvas with exact bytes (one full-screen triangle, premultiplied output). */
+export declare const GPU_PRESENT_SHADER: string;
+/** A frame source's pixel size (`VideoFrame` display size, `<video>` intrinsic size, image natural size, else width/height); 0 when it has none yet. */
+export declare function frameSourceSize(source: unknown): { width: number; height: number };

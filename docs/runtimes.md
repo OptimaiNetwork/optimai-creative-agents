@@ -175,6 +175,29 @@ await runCanvasLab('print', files, values, { signal, pixels }); // Print Shop on
 
 A histogram pass comes back first (1 KB), so the tone stretch and the dot-gain darkness use the CPU's own tables. Cell and pixel passes then work in integer maths, and halftone builds an integer summed-area table on the card. **Bayer and blue noise match the CPU byte for byte, and so does riso for real ink pairs.** Riso's ink split is float32 on the card, so two inks that are almost the same colour can flip a rare cell. Halftone dot edges are float32 too, and stay within one level. In headless Chrome on an Apple GPU, a 12-megapixel print took 30–50 ms per look with upload and read-back included, against 0.6–1 s on the CPU. Floyd–Steinberg carries its error from cell to cell, so `print()` runs it on the CPU. A failed pass is redone on the CPU too, unless `fallback` is `false`. `planPrintGrain`, `printToneLevels` and `printDarkTable` from `print` are the shared steps both paths use.
 
+### Camera and video frames on the graphics card
+
+`frame(source, options)` sends one camera or video frame through the grade, then the LUT, then a print look, and draws it onto a canvas. On WebGPU, the frame goes from the source to the card to the canvas without being read back.
+
+```js
+const pixels = await createGpuPixelProcessor();
+const loop = async () => {
+  const shown = await pixels.frame(video, { target: canvas, grade: 'warm', lut: filmLut('matte'), print: { look: 'riso', scale: 2 } });
+  shown.backend;                                             // 'webgpu', or 'cpu' after a fallback
+  video.requestVideoFrameCallback(loop);
+};
+video.requestVideoFrameCallback(loop);
+await pixels.frame(videoFrame, { target: canvas, width: 640, height: 360, grade: 'noir' }); // a WebCodecs VideoFrame, scaled
+const { pixels: rgba } = await pixels.frame(bitmap, { print: 'halftone' });                 // no target: the RGBA comes back
+```
+
+- **Sources.** A `VideoFrame` or a `<video>` is imported with `importExternalTexture`, so it is not copied. A canvas, `OffscreenCanvas`, `ImageBitmap` or image is copied on the card with `copyExternalImageToTexture`.
+- **Size.** `width` and `height` set the output size and default to the source's size. Scaling takes the nearest pixel. Each side can be up to 8192 pixels, and the frame up to 16 million.
+- **Drawing.** The first frame gives `target` a WebGPU context (premultiplied alpha, the browser's preferred format). The canvas then shows the card's bytes exactly, and `toDataURL`, `toBlob`, `drawImage` and `captureStream` read the frame as drawn. A canvas that already has a 2D context keeps it and gets the frame through a read-back.
+- **Read-backs.** A print reads back only its 1 KB histogram. Floyd–Steinberg reads the whole frame back for the CPU, and the frame then goes up again to be drawn. A `VideoFrame` is held until the card has used it, so you can `close()` it as soon as the promise resolves.
+- **Matching the CPU.** Results match `run` and `print`. In headless Chrome on an Apple GPU, canvas and `VideoFrame` sources matched the CPU chain within one level, and Bayer, blue noise, riso and every scaled frame matched byte for byte. At 1280×720, a frame took about 1 ms for grade and LUT and 2–4 ms for riso or halftone, finished on the card. The CPU path took 45–115 ms.
+- **CPU fallback.** Without WebGPU, `frame` draws the source into the canvas's 2D context and runs the CPU functions. If the graphics card fails after a canvas already has a WebGPU context, that canvas cannot switch to 2D. `frame` then rejects with `code: 'canvas-taken'`: pass a new canvas, and later frames run on the CPU.
+
 ### Readable titles and image palettes
 
 A title color that reads on a dark photo can vanish on a bright one. Poster Lab, Letter Pose and Title Frame sample the composition behind the title block (a thumbnail of at most 64 pixels), find its dominant colors, and check the ink against every color that covers at least 5% of that area. The `ink` setting chooses what happens:

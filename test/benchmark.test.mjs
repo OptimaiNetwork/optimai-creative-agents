@@ -64,3 +64,21 @@ test('the device description reads only a few fields and the table is Markdown',
   assert.match(table, /\| Typeset · fit a title \| \d/);
   assert.match(table, /not run/);
 });
+
+test('the WebGPU group runs on a processor, and the camera-frame case also needs a canvas', async () => {
+  globalThis.ImageData ??= class { constructor(data, width, height) { Object.assign(this, { data, width, height }); } };
+  const calls = [];
+  const pixels = { backend: 'webgpu', reason: '', run: async rgba => rgba, print: async rgba => rgba, frame: async (source, options) => { calls.push(['frame', source.id, options.target.id, options.grade]); } };
+  const only = ['gpu-grade-punchy', 'gpu-frame-grade-lut'];
+  const without = await runBenchmarks({ now: clock(), ...quick, only, pixels });
+  assert.equal(without.results[0].runs, 3); assert.equal(without.results[1].skipped, 'No canvas available here.');
+  let made = 0;
+  const createCanvas = (w, h) => ({ id: made++, w, h, getContext: () => ({ putImageData: () => calls.push(['put', w]), drawImage: (from, ...box) => calls.push(['probe', from.id, box.join()]), getImageData: (x, y, w2, h2) => calls.push(['read', w2 * h2]) }) });
+  const report = await runBenchmarks({ now: clock(), ...quick, only, pixels, createCanvas });
+  assert.equal(report.results[1].runs, 3); assert.equal(typeof report.results[1].megapixelsPerSecond, 'number');
+  assert.equal(made, 3, 'One source, one target and a 1 px probe, made once.');
+  assert.deepEqual(calls.filter(c => c[0] === 'frame')[0], ['frame', 0, 1, 'warm']);
+  assert.deepEqual(calls.find(c => c[0] === 'probe'), ['probe', 1, '0,0,1,1,0,0,1,1'], 'The probe reads one pixel of the target, not a downscale.');
+  assert.ok(calls.filter(c => c[0] === 'read').every(c => c[1] === 1));
+  assert.ok(BENCHMARK_OPERATIONS.find(op => op.id === 'gpu-frame-grade-lut').canvas);
+});

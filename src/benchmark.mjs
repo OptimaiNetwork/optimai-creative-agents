@@ -54,7 +54,9 @@ const gpuGroup = [
   ['gpu-print-riso', 'WebGPU · print riso duotone', ({ a, w, h, pixels }) => pixels.print(copy(a), w, h, { look: 'riso', scale: 2 })],
   ['gpu-print-halftone', 'WebGPU · print halftone dots', ({ a, w, h, pixels }) => pixels.print(copy(a), w, h, { look: 'halftone', scale: 2 })],
   ['gpu-print-bayer', 'WebGPU · print ordered dither', ({ a, w, h, pixels }) => pixels.print(copy(a), w, h, { look: 'bayer', scale: 1 })],
-].map(([id, title, run]) => ({ id, title, group: 'gpu', perPixel: true, run }));
+  // A camera frame: canvas → card → canvas with no read-back of the frame; the 1 px read waits for the card to finish.
+  ['gpu-frame-grade-lut', 'WebGPU · camera frame grade + LUT to canvas (+1 px readback)', async ({ pixels, frame }) => { await pixels.frame(frame.source, { target: frame.target, grade: 'warm', lut: filmLut('matte') }); frame.probe.drawImage(frame.target, 0, 0, 1, 1, 0, 0, 1, 1); frame.probe.getImageData(0, 0, 1, 1); }, true],
+].map(([id, title, run, canvas = false]) => ({ id, title, group: 'gpu', perPixel: true, run, ...(canvas ? { canvas } : {}) }));
 const textOp = { id: 'fit-title', title: 'Typeset · fit a title', group: 'text', perPixel: false, run: () => fitTitle(TITLE, { measure, width: 900, height: 400, maxSize: 160, minSize: 12 }) };
 const canvasGroup = [
   ['canvas-draw-scale', 'Canvas · drawImage downscale + 1 px readback', ({ canvas, source, w, h }) => { const c = canvas.getContext('2d'); c.drawImage(source, 0, 0, w >> 1, h >> 1); c.getImageData(0, 0, 1, 1); }],
@@ -98,20 +100,26 @@ export async function runBenchmarks({ now, createCanvas, pixels = null, only, si
   if (only) for (const id of only) if (!RUNNERS.has(id)) throw new RangeError(`Unknown benchmark "${id}".`);
   const a = createBenchmarkImage(w, h), b = createBenchmarkImage(w, h, 0.2);
   const t = thumbnail(a, w, h);
-  let context = null;
+  let context = null, frame = null;
   const results = [];
   for (const [index, op] of list.entries()) {
     if (signal?.aborted) break;
     onProgress?.({ index, total: list.length, id: op.id });
     if (op.group === 'canvas' && typeof createCanvas !== 'function') { results.push(Object.freeze({ id: op.id, title: op.title, group: op.group, skipped: 'No canvas available here.' })); continue; }
     if (op.group === 'gpu' && pixels?.backend !== 'webgpu') { results.push(Object.freeze({ id: op.id, title: op.title, group: op.group, skipped: pixels ? `WebGPU is not in use here${pixels.reason ? `: ${pixels.reason}` : '.'}` : 'No WebGPU pixel processor was passed.' })); continue; }
+    if (op.canvas && typeof createCanvas !== 'function') { results.push(Object.freeze({ id: op.id, title: op.title, group: op.group, skipped: 'No canvas available here.' })); continue; }
     try {
+      if (op.canvas && !frame) {
+        const source = createCanvas(w, h);
+        source.getContext('2d').putImageData(new ImageData(copy(a), w, h), 0, 0);
+        frame = { source, target: createCanvas(w, h), probe: createCanvas(1, 1).getContext('2d', { willReadFrequently: true }) };
+      }
       if (op.group === 'canvas' && !context) {
         const canvas = createCanvas(w, h), source = createCanvas(w, h), image = new ImageData(copy(a), w, h);
         source.getContext('2d').putImageData(image, 0, 0); canvas.getContext('2d').putImageData(image, 0, 0);
         context = { canvas, source, image };
       }
-      const input = { a, b, t, w, h, pixels, ...context }, run = RUNNERS.get(op.id), samples = [];
+      const input = { a, b, t, w, h, pixels, frame, ...context }, run = RUNNERS.get(op.id), samples = [];
       for (let i = 0; i < config.warmup; i++) await run(input);
       const started = now();
       while (samples.length < config.maxRuns && (samples.length < config.minRuns || now() - started < config.budgetMs)) {

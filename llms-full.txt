@@ -1648,7 +1648,7 @@ import type { GradePreset, GradeSettings, ResolvedGrade } from './color-grade.mj
 import type { CubeLut } from './lut.mjs';
 import type { PrintLook, PrintOptions, PrintSettings } from './print.mjs';
 
-export declare const GPU_PIXEL_LIMITS: Readonly<{ pixels: 16000000; workgroup: 64; dispatch: 65535 }>;
+export declare const GPU_PIXEL_LIMITS: Readonly<{ pixels: 16000000; workgroup: 64; dispatch: 65535; side: 8192 }>;
 /** The WGSL compute shader: bindings 0 pixels (RGBA8 as u32), 1 settings, 2 decode table then LUT, 3 encode table. */
 export declare const GPU_PIXEL_SHADER: string;
 
@@ -1666,6 +1666,25 @@ export type GpuPixelRun = {
   /** Stops a run still waiting in the queue. */
   signal?: AbortSignal;
 };
+/** Anything a camera or video frame comes from: a `VideoFrame` or `<video>` (imported without a copy), a canvas, an `ImageBitmap` or an image. */
+export type GpuFrameSource = { displayWidth: number; displayHeight: number } | { videoWidth: number; videoHeight: number } | { naturalWidth: number; naturalHeight: number } | { width: number; height: number };
+export type GpuFrameOptions = Omit<GpuPixelRun, 'rows'> & {
+  /** The canvas to draw on (resized to the frame). It gets a WebGPU context on the graphics card, or keeps its 2D context; omit it to get the pixels back. */
+  target?: { width: number; height: number; getContext(kind: string, options?: object): any } | null;
+  /** Output size; defaults to the source size. Scaling is a nearest sample. Up to 8192 per side and 16 million pixels. */
+  width?: number;
+  height?: number;
+  /** A print look after the grade and LUT: a look name or `printPixels` options. Riso, halftone, Bayer and blue noise stay on the card. */
+  print?: PrintLook | PrintOptions | null;
+};
+export type GpuFrameResult = Readonly<{
+  /** Where this frame ran. */
+  backend: 'webgpu' | 'cpu';
+  width: number;
+  height: number;
+  /** The RGBA pixels, only when no `target` was passed. */
+  pixels?: Uint8ClampedArray;
+}>;
 export type GpuPixelProcessor = Readonly<{
   /** Where runs go now: `webgpu`, or `cpu` after WebGPU was missing, refused or lost. */
   readonly backend: 'webgpu' | 'cpu';
@@ -1682,6 +1701,12 @@ export type GpuPixelProcessor = Readonly<{
    * graphics card (Bayer and blue noise byte for byte, halftone within one level, riso's ink split in float32); Floyd–Steinberg runs on the CPU.
    */
   print<T extends Uint8ClampedArray | Uint8Array>(rgba: T, width: number, height: number, options?: PrintOptions, run?: { signal?: AbortSignal }): Promise<T>;
+  /**
+   * One camera or video frame through grade, then LUT, then print, onto `target`. On WebGPU the frame goes source → card → canvas with no
+   * read-back (prints read back a 1 KB histogram; Floyd–Steinberg reads the frame back for the CPU). Queued with `run` and `print`.
+   * After a fallback, a canvas already drawn by the graphics card rejects with `code: 'canvas-taken'`: pass a new canvas.
+   */
+  frame(source: GpuFrameSource, options?: GpuFrameOptions): Promise<GpuFrameResult>;
   /** Where a print with these settings runs now: `webgpu`, or `cpu` for Floyd–Steinberg and after a fallback. */
   printBackend(options?: PrintOptions): 'webgpu' | 'cpu';
   /** Free the graphics buffers (and the device, unless it was passed in). */
@@ -1715,6 +1740,12 @@ export type GpuPrintPlan = {
 };
 /** What `print()` hands the shader for one frame. Throws a RangeError for Floyd–Steinberg. */
 export declare function gpuPrintPlan(settings: PrintSettings, width: number, height: number): GpuPrintPlan;
+/** WGSL that unpacks a frame into the pixel buffer by nearest sample; `external` reads a `GPUExternalTexture`, otherwise an RGBA8 texture. */
+export declare function gpuFrameShader(external?: boolean): string;
+/** WGSL that draws the pixel buffer onto a WebGPU canvas with exact bytes (one full-screen triangle, premultiplied output). */
+export declare const GPU_PRESENT_SHADER: string;
+/** A frame source's pixel size (`VideoFrame` display size, `<video>` intrinsic size, image natural size, else width/height); 0 when it has none yet. */
+export declare function frameSourceSize(source: unknown): { width: number; height: number };
 ```
 
 ### `@optimai/creative-agents/writing-schema`
@@ -2059,7 +2090,7 @@ Declared in `src/benchmark.d.mts`, implemented in `src/benchmark.mjs`.
 import type { GpuPixelProcessor } from './gpu-pixels.mjs';
 export declare const BENCHMARK_LIMITS: Readonly<{ minSide: number; maxSide: number; minMs: number; maxMs: number; maxRuns: number }>;
 export declare const BENCHMARK_DEFAULTS: Readonly<{ width: number; height: number; warmup: number; minRuns: number; maxRuns: number; budgetMs: number }>;
-export type BenchmarkOperation = Readonly<{ id: string; title: string; group: 'pixels' | 'gpu' | 'text' | 'canvas'; perPixel: boolean; run: (input: unknown) => unknown }>;
+export type BenchmarkOperation = Readonly<{ id: string; title: string; group: 'pixels' | 'gpu' | 'text' | 'canvas'; perPixel: boolean; /** Needs `createCanvas` as well (the GPU camera-frame case). */ canvas?: boolean; run: (input: unknown) => unknown }>;
 /** Every operation, in report order. */
 export declare const BENCHMARK_OPERATIONS: readonly BenchmarkOperation[];
 export type BenchmarkStats = Readonly<{ runs: number; min: number; median: number; p95: number; max: number; mean: number }>;
@@ -3055,6 +3086,29 @@ await runCanvasLab('print', files, values, { signal, pixels }); // Print Shop on
 
 A histogram pass comes back first (1 KB), so the tone stretch and the dot-gain darkness use the CPU's own tables. Cell and pixel passes then work in integer maths, and halftone builds an integer summed-area table on the card. **Bayer and blue noise match the CPU byte for byte, and so does riso for real ink pairs.** Riso's ink split is float32 on the card, so two inks that are almost the same colour can flip a rare cell. Halftone dot edges are float32 too, and stay within one level. In headless Chrome on an Apple GPU, a 12-megapixel print took 30–50 ms per look with upload and read-back included, against 0.6–1 s on the CPU. Floyd–Steinberg carries its error from cell to cell, so `print()` runs it on the CPU. A failed pass is redone on the CPU too, unless `fallback` is `false`. `planPrintGrain`, `printToneLevels` and `printDarkTable` from `print` are the shared steps both paths use.
 
+##### Camera and video frames on the graphics card
+
+`frame(source, options)` sends one camera or video frame through the grade, then the LUT, then a print look, and draws it onto a canvas. On WebGPU, the frame goes from the source to the card to the canvas without being read back.
+
+```js
+const pixels = await createGpuPixelProcessor();
+const loop = async () => {
+  const shown = await pixels.frame(video, { target: canvas, grade: 'warm', lut: filmLut('matte'), print: { look: 'riso', scale: 2 } });
+  shown.backend;                                             // 'webgpu', or 'cpu' after a fallback
+  video.requestVideoFrameCallback(loop);
+};
+video.requestVideoFrameCallback(loop);
+await pixels.frame(videoFrame, { target: canvas, width: 640, height: 360, grade: 'noir' }); // a WebCodecs VideoFrame, scaled
+const { pixels: rgba } = await pixels.frame(bitmap, { print: 'halftone' });                 // no target: the RGBA comes back
+```
+
+- **Sources.** A `VideoFrame` or a `<video>` is imported with `importExternalTexture`, so it is not copied. A canvas, `OffscreenCanvas`, `ImageBitmap` or image is copied on the card with `copyExternalImageToTexture`.
+- **Size.** `width` and `height` set the output size and default to the source's size. Scaling takes the nearest pixel. Each side can be up to 8192 pixels, and the frame up to 16 million.
+- **Drawing.** The first frame gives `target` a WebGPU context (premultiplied alpha, the browser's preferred format). The canvas then shows the card's bytes exactly, and `toDataURL`, `toBlob`, `drawImage` and `captureStream` read the frame as drawn. A canvas that already has a 2D context keeps it and gets the frame through a read-back.
+- **Read-backs.** A print reads back only its 1 KB histogram. Floyd–Steinberg reads the whole frame back for the CPU, and the frame then goes up again to be drawn. A `VideoFrame` is held until the card has used it, so you can `close()` it as soon as the promise resolves.
+- **Matching the CPU.** Results match `run` and `print`. In headless Chrome on an Apple GPU, canvas and `VideoFrame` sources matched the CPU chain within one level, and Bayer, blue noise, riso and every scaled frame matched byte for byte. At 1280×720, a frame took about 1 ms for grade and LUT and 2–4 ms for riso or halftone, finished on the card. The CPU path took 45–115 ms.
+- **CPU fallback.** Without WebGPU, `frame` draws the source into the canvas's 2D context and runs the CPU functions. If the graphics card fails after a canvas already has a WebGPU context, that canvas cannot switch to 2D. `frame` then rejects with `code: 'canvas-taken'`: pass a new canvas, and later frames run on the CPU.
+
 ##### Readable titles and image palettes
 
 A title color that reads on a dark photo can vanish on a bright one. Poster Lab, Letter Pose and Title Frame sample the composition behind the title block (a thumbnail of at most 64 pixels), find its dominant colors, and check the ink against every color that covers at least 5% of that area. The `ink` setting chooses what happens:
@@ -3891,7 +3945,7 @@ A broader host can add these reviewed runtime adapters:
 | --- | --- | --- |
 | Original image processing | `browser-runtime` → `runLocalTool` | PNG; selected PNG/JPEG/WebP files and bounded settings |
 | Additional composition | `canvas-lab` → `canvasLabRecipeSettings`, `runCanvasLab` | PNG and the title ink, lines, placement and scrim, transition, glitch seed, print look or palette actually drawn; normalize defaults, canonical settings and saved v1 aliases |
-| Color | `color` → `pickLegibleColor`, `analyzeImageColors`, `dominantColors`, `mixColors`; `color-grade` → `gradePixels`, `resolveGrade`, `gradeColor`; `lut` → `parseCubeLut`, `applyLut`, `filmLut`, `lutColor`; `gpu-pixels` → `createGpuPixelProcessor` (grade, LUT and `print`) | OKLab/OKLCH conversions, WCAG contrast, readable ink, deterministic image palettes, a per-pixel OKLab grade and strict `.cube` LUTs; Node and browser. `gpu-pixels` runs the grade, LUT and Print Shop's riso, halftone, Bayer and blue-noise looks on WebGPU (grade and LUT within one level, Bayer and blue noise byte for byte) and falls back to the CPU by itself |
+| Color | `color` → `pickLegibleColor`, `analyzeImageColors`, `dominantColors`, `mixColors`; `color-grade` → `gradePixels`, `resolveGrade`, `gradeColor`; `lut` → `parseCubeLut`, `applyLut`, `filmLut`, `lutColor`; `gpu-pixels` → `createGpuPixelProcessor` (grade, LUT, `print` and camera/video `frame`) | OKLab/OKLCH conversions, WCAG contrast, readable ink, deterministic image palettes, a per-pixel OKLab grade and strict `.cube` LUTs; Node and browser. `gpu-pixels` runs the grade, LUT and Print Shop's riso, halftone, Bayer and blue-noise looks on WebGPU (grade and LUT within one level, Bayer and blue noise byte for byte), draws camera and video frames from source to canvas with no read-back, and falls back to the CPU by itself |
 | Transitions | `transition` → `composeTransition`, `resolveTransition`, `transitionProgress`, `transitionTimes`, `transitionClipTime`; `canvas-lab` → `createTransitionClip` | Wipe, iris, light-key, push and dissolve frames between two RGBA buffers with eased time and feathered edges; a Transition Lab video clip that holds each shot and draws any frame; Node and browser |
 | Glitch | `glitch` → `glitchPixels`, `planGlitch`, `randomGlitchSeed`, `mulberry32` | Seeded block, colour-trail and echo glitches on an RGBA buffer, identical bytes for the same seed; Node and browser |
 | Color palettes | `palette` → `pullPalette`, `buildPalette`, `paletteFiles`, `paletteCss`, `paletteJson`, `paletteAse`, `paletteGpl`, `readAse`, `colorName` | Named OKLCH swatches with background, text and accent roles from RGBA pixels or any swatch list; CSS custom properties, JSON, Adobe Swatch Exchange and GIMP palette files, and `.ase` import; Node and browser |
@@ -4260,6 +4314,8 @@ avatar.dispose();
 ```
 
 Avatars are original procedural characters. They animate geometry from bounded face coefficients and use no likeness texture. Matrix packing is column-major, matching MediaPipe's serialized MatrixData. Mirroring is applied to the visible output and rig, after unmirrored inference, so left/right face coefficients remain consistent. A missing live face releases the rig toward neutral after 500 ms. The One-Euro rig smoother keeps the avatar still while the head rests and lets turns and blinks through without the lag of a fixed moving average; see [landmark smoothing](docs/runtimes.md#landmark-smoothing).
+
+To finish live frames with a grade, a film LUT or a print look, hand the stage canvas (or the `<video>`, or a WebCodecs `VideoFrame`) to a `gpu-pixels` processor once per frame: `await pixels.frame(stageCanvas, { target: shownCanvas, print: 'riso' })`. On WebGPU the frame goes from the source to the card to the canvas with no read-back, and without WebGPU the same call runs on the CPU. Keep one frame in flight, and if a frame rejects with `code: 'canvas-taken'`, swap in a new canvas. See [camera and video frames on the graphics card](docs/runtimes.md#camera-and-video-frames-on-the-graphics-card).
 
 Camera and portrait pixels remain local. Model requests contact only the fixed official weight URL, with credentials omitted and no referrer. Cache and network responses are size-bounded before SHA-256 validation. Hosts retain ownership of consent, local exports and any later cloud Studio handoff.
 

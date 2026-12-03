@@ -20,7 +20,7 @@ import { GRADE_LIMITS, gradePixels, isIdentityGrade, resolveGrade } from './colo
 import { applyLut } from './lut.mjs';
 import { bayerMatrix, blueNoiseMatrix, planPrintGrain, printDarkTable, printPixels, printToneLevels, resolvePrint } from './print.mjs';
 
-export const GPU_PIXEL_LIMITS = Object.freeze({ pixels: 16_000_000, workgroup: 64, dispatch: 65535 });
+export const GPU_PIXEL_LIMITS = Object.freeze({ pixels: 16_000_000, workgroup: 64, dispatch: 65535, side: 8192 });
 
 const LINEAR = Float32Array.from({ length: 256 }, (_, value) => { const c = value / 255; return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4; });
 // The CPU's encode table packed four levels to a word.
@@ -320,6 +320,49 @@ export function gpuPrintPlan(settings, width, height) {
   return { buffer, words, base, satWords: halftone ? stride * (height + 1) : 0, passes: passes.map(([entry, threads]) => ({ entry, dispatch: gpuPixelDispatch(threads) })) };
 }
 
+/**
+ * WGSL that unpacks a camera or video frame into the pixel buffer, scaled to the output size by nearest sample. `external`
+ * reads a `GPUExternalTexture` (a `VideoFrame` or `<video>` imported without a copy), otherwise an RGBA8 texture.
+ * Bindings 0 pixels (rgba8 as u32), 1 frame size (output then source), 2 the source.
+ */
+export function gpuFrameShader(external = false) {
+  return /* wgsl */ `
+struct Frame { width: u32, height: u32, sw: u32, sh: u32 };
+@group(0) @binding(0) var<storage, read_write> pixels: array<u32>;
+@group(0) @binding(1) var<uniform> f: Frame;
+@group(0) @binding(2) var source: ${external ? 'texture_external' : 'texture_2d<f32>'};
+@compute @workgroup_size(64)
+fn unpack(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocation_index) li: u32, @builtin(num_workgroups) groups: vec3<u32>) {
+  let index = (wg.y * groups.x + wg.x) * 64u + li;
+  if (index >= f.width * f.height) { return; }
+  let x = index % f.width; let y = index / f.width;
+  let c = textureLoad(source, vec2<u32>(x * f.sw / f.width, y * f.sh / f.height)${external ? '' : ', 0'});
+  let v = vec4<u32>(floor(clamp(c, vec4<f32>(0.0), vec4<f32>(1.0)) * 255.0 + 0.5));
+  pixels[index] = v.r | (v.g << 8u) | (v.b << 16u) | (v.a << 24u);
+}
+`;
+}
+/** WGSL that draws the pixel buffer onto a WebGPU canvas: one full-screen triangle, exact bytes, premultiplied for the canvas. */
+export const GPU_PRESENT_SHADER = /* wgsl */ `
+struct Frame { width: u32, height: u32, sw: u32, sh: u32 };
+@group(0) @binding(0) var<storage, read> pixels: array<u32>;
+@group(0) @binding(1) var<uniform> f: Frame;
+@vertex fn vertex(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {
+  return vec4<f32>(vec2<f32>(f32((i << 1u) & 2u), f32(i & 2u)) * 2.0 - 1.0, 0.0, 1.0);
+}
+@fragment fn fragment(@builtin(position) at: vec4<f32>) -> @location(0) vec4<f32> {
+  let word = pixels[u32(at.y) * f.width + u32(at.x)];
+  let c = vec4<f32>(vec4<u32>(word & 255u, (word >> 8u) & 255u, (word >> 16u) & 255u, word >> 24u)) / 255.0;
+  return vec4<f32>(c.rgb * c.a, c.a);
+}
+`;
+const isExternalSource = source => (typeof globalThis.VideoFrame === 'function' && source instanceof globalThis.VideoFrame) || (typeof globalThis.HTMLVideoElement === 'function' && source instanceof globalThis.HTMLVideoElement);
+/** A frame source's pixel size: `VideoFrame` display size, `<video>` intrinsic size, an image's natural size or a canvas/bitmap size. */
+export function frameSourceSize(source) {
+  const width = source?.displayWidth ?? source?.videoWidth ?? source?.naturalWidth ?? source?.width, height = source?.displayHeight ?? source?.videoHeight ?? source?.naturalHeight ?? source?.height;
+  return { width: Number(width) || 0, height: Number(height) || 0 };
+}
+
 const STORAGE = 0x80, COPY_DST = 0x8, COPY_SRC = 0x4, MAP_READ = 0x1, UNIFORM = 0x40;
 const flagsOf = name => globalThis.GPUBufferUsage?.[name];
 const usage = (...names) => names.reduce((sum, [name, fallback]) => sum | (flagsOf(name) ?? fallback), 0);
@@ -372,27 +415,40 @@ export async function createGpuPixelProcessor({ gpu = globalThis.navigator?.gpu,
     pixels = device.createBuffer({ size: capacity, usage: usage(['STORAGE', STORAGE], ['COPY_DST', COPY_DST], ['COPY_SRC', COPY_SRC]) });
     readback = device.createBuffer({ size: capacity, usage: usage(['MAP_READ', MAP_READ], ['COPY_DST', COPY_DST]) });
   }
+  // One command buffer inside a validation scope; nothing awaits before the submit, so an imported video frame is still live.
+  async function submit(build, message = 'The graphics card refused the pass.') {
+    device.pushErrorScope?.('validation');
+    const encoder = device.createCommandEncoder();
+    try { build(encoder); }
+    catch (error) { await device.popErrorScope?.(); throw error; }
+    device.queue.submit([encoder.finish()]);
+    const failure = await device.popErrorScope?.();
+    if (failure) throw new Error(failure.message || message);
+  }
+  async function readInto(rgba, offset, bytes) {
+    await readback.mapAsync(MAP(), 0, bytes);
+    try { rgba.set(new Uint8Array(readback.getMappedRange(0, bytes)), offset); }
+    finally { readback.unmap(); }
+    return rgba;
+  }
+  // The grade + LUT pass over `count` pixels already in the pixel buffer; returns its settings buffer to free after the submit.
+  function gradePass(encoder, width, start, count, grade, seed, lut, amount) {
+    const { buffer: settings } = gpuPixelSettings({ width, start, count, grade, seed, lut, amount });
+    const uniform = device.createBuffer({ size: 128, usage: usage(['UNIFORM', UNIFORM], ['COPY_DST', COPY_DST]) });
+    device.queue.writeBuffer(uniform, 0, settings);
+    const group = device.createBindGroup({ layout: pipeline.getBindGroupLayout(0), entries: [{ binding: 0, resource: { buffer: pixels, size: count * 4 } }, { binding: 1, resource: { buffer: uniform } }, { binding: 2, resource: { buffer: lut && amount ? tableBuffer(lut) : decode } }, { binding: 3, resource: { buffer: encode } }] });
+    const pass = encoder.beginComputePass();
+    pass.setPipeline(pipeline); pass.setBindGroup(0, group); pass.dispatchWorkgroups(...gpuPixelDispatch(count)); pass.end();
+    return uniform;
+  }
   async function onGpu(rgba, width, start, end, grade, seed, lut, amount) {
     const count = (end - start) * width, bytes = count * 4, offset = start * width * 4;
     grow(bytes);
-    const { buffer: settings } = gpuPixelSettings({ width, start, count, grade, seed, lut, amount });
-    const uniform = device.createBuffer({ size: 128, usage: usage(['UNIFORM', UNIFORM], ['COPY_DST', COPY_DST]) });
-    try {
-      device.queue.writeBuffer(uniform, 0, settings);
-      device.queue.writeBuffer(pixels, 0, rgba.subarray(offset, offset + bytes));
-      device.pushErrorScope?.('validation');
-      const group = device.createBindGroup({ layout: pipeline.getBindGroupLayout(0), entries: [{ binding: 0, resource: { buffer: pixels, size: bytes } }, { binding: 1, resource: { buffer: uniform } }, { binding: 2, resource: { buffer: lut && amount ? tableBuffer(lut) : decode } }, { binding: 3, resource: { buffer: encode } }] });
-      const encoder = device.createCommandEncoder(), pass = encoder.beginComputePass();
-      pass.setPipeline(pipeline); pass.setBindGroup(0, group); pass.dispatchWorkgroups(...gpuPixelDispatch(count)); pass.end();
-      encoder.copyBufferToBuffer(pixels, 0, readback, 0, bytes);
-      device.queue.submit([encoder.finish()]);
-      const failure = await device.popErrorScope?.();
-      if (failure) throw new Error(failure.message || 'The graphics card refused the pass.');
-      await readback.mapAsync(MAP(), 0, bytes);
-      try { rgba.set(new Uint8Array(readback.getMappedRange(0, bytes)), offset); }
-      finally { readback.unmap(); }
-    }
-    finally { uniform.destroy?.(); }
+    device.queue.writeBuffer(pixels, 0, rgba.subarray(offset, offset + bytes));
+    let uniform = null;
+    try { await submit(encoder => { uniform = gradePass(encoder, width, start, count, grade, seed, lut, amount); encoder.copyBufferToBuffer(pixels, 0, readback, 0, bytes); }); }
+    finally { uniform?.destroy?.(); }
+    await readInto(rgba, offset, bytes);
   }
 
   // Print pipelines, buffers and the fixed Bayer/blue-noise tables are made on the first print.
@@ -408,25 +464,18 @@ export async function createGpuPixelProcessor({ gpu = globalThis.navigator?.gpu,
     const counts = device.createBuffer({ size: 1024, usage: usage(['MAP_READ', MAP_READ], ['COPY_DST', COPY_DST]) });
     return printer = { layout, pipelines, tables, counts, work: null, workBytes: 0, uniform: device.createBuffer({ size: 192, usage: usage(['UNIFORM', UNIFORM], ['COPY_DST', COPY_DST]) }) };
   }
-  async function printOnGpu(rgba, width, height, settings) {
+  // The print passes over a frame already in the pixel buffer. `first` adds passes before the histogram (a frame's unpack and grade);
+  // `last` ends the second submit (a copy to the read-back buffer, or the canvas draw).
+  async function printOnGpu(width, height, settings, first, last) {
     const kit = printKit(), plan = gpuPrintPlan(settings, width, height), bytes = width * height * 4, workBytes = Math.ceil(plan.words * 4 / 1_048_576) * 1_048_576;
     grow(bytes);
     if (workBytes > kit.workBytes) { kit.work?.destroy?.(); kit.work = device.createBuffer({ size: workBytes, usage: usage(['STORAGE', STORAGE], ['COPY_DST', COPY_DST], ['COPY_SRC', COPY_SRC]) }); kit.workBytes = workBytes; }
     device.queue.writeBuffer(kit.uniform, 0, plan.buffer);
-    device.queue.writeBuffer(pixels, 0, rgba.subarray(0, bytes));
     const group = device.createBindGroup({ layout: kit.layout, entries: [{ binding: 0, resource: { buffer: pixels, size: bytes } }, { binding: 1, resource: { buffer: kit.uniform } }, { binding: 2, resource: { buffer: kit.work, size: plan.words * 4 } }, { binding: 3, resource: { buffer: kit.tables } }] });
-    const submit = async (passes, before, after) => {
-      device.pushErrorScope?.('validation');
-      const encoder = device.createCommandEncoder();
-      before?.(encoder);
-      for (const { entry, dispatch } of passes) { const pass = encoder.beginComputePass(); pass.setPipeline(kit.pipelines[entry]); pass.setBindGroup(0, group); pass.dispatchWorkgroups(...dispatch); pass.end(); }
-      after(encoder);
-      device.queue.submit([encoder.finish()]);
-      const failure = await device.popErrorScope?.();
-      if (failure) throw new Error(failure.message || 'The graphics card refused the print pass.');
-    };
+    const passes = (encoder, list) => { for (const { entry, dispatch } of list) { const pass = encoder.beginComputePass(); pass.setPipeline(kit.pipelines[entry]); pass.setBindGroup(0, group); pass.dispatchWorkgroups(...dispatch); pass.end(); } };
+    const message = 'The graphics card refused the print pass.';
     // 1. The luma histogram comes back (1 KB) so the tone stretch uses the CPU's own table.
-    await submit(plan.passes.slice(0, 1), encoder => encoder.clearBuffer(kit.work, 0, 1024), encoder => encoder.copyBufferToBuffer(kit.work, 0, kit.counts, 0, 1024));
+    await submit(encoder => { first?.(encoder); encoder.clearBuffer(kit.work, 0, 1024); passes(encoder, plan.passes.slice(0, 1)); encoder.copyBufferToBuffer(kit.work, 0, kit.counts, 0, 1024); }, message);
     await kit.counts.mapAsync(MAP(), 0, 1024);
     let histogram;
     try { histogram = new Uint32Array(kit.counts.getMappedRange(0, 1024).slice(0)); }
@@ -434,11 +483,146 @@ export async function createGpuPixelProcessor({ gpu = globalThis.navigator?.gpu,
     const toned = new Uint32Array(512);
     toned.set(printToneLevels(histogram, width * height), 0); toned.set(printDarkTable(settings.dotGain), 256);
     device.queue.writeBuffer(kit.tables, 0, toned);
-    // 2. Cells and pixels (or the summed-area table and dots), then the frame comes back.
-    await submit(plan.passes.slice(1), plan.satWords ? encoder => encoder.clearBuffer(kit.work, plan.base * 4, plan.satWords * 4) : null, encoder => encoder.copyBufferToBuffer(pixels, 0, readback, 0, bytes));
-    await readback.mapAsync(MAP(), 0, bytes);
-    try { rgba.set(new Uint8Array(readback.getMappedRange(0, bytes)), 0); }
-    finally { readback.unmap(); }
+    // 2. Cells and pixels (or the summed-area table and dots), then the frame goes back or onto the canvas.
+    await submit(encoder => { if (plan.satWords) encoder.clearBuffer(kit.work, plan.base * 4, plan.satWords * 4); passes(encoder, plan.passes.slice(1)); last(encoder); }, message);
+  }
+  // Frame pipelines, the frame-size uniform, the copy texture and per-format canvas pipelines are made on the first frame.
+  let framer = null;
+  const surfaces = new WeakMap();
+  function frameKit() {
+    if (framer) return framer;
+    const unpack = external => device.createComputePipeline({ layout: 'auto', compute: { module: device.createShaderModule({ code: gpuFrameShader(external) }), entryPoint: 'unpack' } });
+    return framer = { unpack: { true: null, false: null, get(external) { return this[external] ??= unpack(external); } }, uniform: device.createBuffer({ size: 16, usage: usage(['UNIFORM', UNIFORM], ['COPY_DST', COPY_DST]) }), texture: null, present: new Map(), module: null };
+  }
+  // A `<video>` or `VideoFrame` is imported without a copy; other sources are copied on the card into a reused RGBA8 texture.
+  function unpackPass(encoder, source, external, width, height, sw, sh) {
+    const kit = frameKit(), pipe = kit.unpack.get(external);
+    device.queue.writeBuffer(kit.uniform, 0, new Uint32Array([width, height, sw, sh]));
+    let view;
+    if (external) view = device.importExternalTexture({ source });
+    else {
+      if (!kit.texture || kit.texture.width !== sw || kit.texture.height !== sh) {
+        kit.texture?.destroy?.();
+        const T = globalThis.GPUTextureUsage ?? {};
+        kit.texture = device.createTexture({ size: [sw, sh], format: 'rgba8unorm', usage: (T.TEXTURE_BINDING ?? 4) | (T.COPY_DST ?? 2) | (T.RENDER_ATTACHMENT ?? 16) });
+      }
+      device.queue.copyExternalImageToTexture({ source }, { texture: kit.texture }, [sw, sh]);
+      view = kit.texture.createView();
+    }
+    const group = device.createBindGroup({ layout: pipe.getBindGroupLayout(0), entries: [{ binding: 0, resource: { buffer: pixels, size: width * height * 4 } }, { binding: 1, resource: { buffer: kit.uniform } }, { binding: 2, resource: view }] });
+    const pass = encoder.beginComputePass();
+    pass.setPipeline(pipe); pass.setBindGroup(0, group); pass.dispatchWorkgroups(...gpuPixelDispatch(width * height)); pass.end();
+  }
+  function presentPass(encoder, surface, width, height) {
+    const kit = frameKit();
+    let pipe = kit.present.get(surface.format);
+    if (!pipe) {
+      kit.module ??= device.createShaderModule({ code: GPU_PRESENT_SHADER });
+      pipe = device.createRenderPipeline({ layout: 'auto', vertex: { module: kit.module, entryPoint: 'vertex' }, fragment: { module: kit.module, entryPoint: 'fragment', targets: [{ format: surface.format }] }, primitive: { topology: 'triangle-list' } });
+      kit.present.set(surface.format, pipe);
+    }
+    const group = device.createBindGroup({ layout: pipe.getBindGroupLayout(0), entries: [{ binding: 0, resource: { buffer: pixels, size: width * height * 4 } }, { binding: 1, resource: { buffer: kit.uniform } }] });
+    const pass = encoder.beginRenderPass({ colorAttachments: [{ view: surface.context.getCurrentTexture().createView(), loadOp: 'clear', storeOp: 'store', clearValue: { r: 0, g: 0, b: 0, a: 0 } }] });
+    pass.setPipeline(pipe); pass.setBindGroup(0, group); pass.draw(3); pass.end();
+  }
+  // A canvas shows frames through WebGPU when it can (no read-back); a canvas that already has a 2D context gets read-back pixels.
+  function surfaceOf(target, width, height) {
+    if (target.width !== width) target.width = width;
+    if (target.height !== height) target.height = height;
+    let surface = surfaces.get(target);
+    if (surface?.kind === 'webgpu' && (backend !== 'webgpu' || surface.device !== device)) throw Object.assign(new Error('This canvas is drawn by the graphics card, which is no longer in use. Pass a new canvas for the CPU frames.'), { code: 'canvas-taken' });
+    if (surface) return surface;
+    const context = backend === 'webgpu' ? target.getContext('webgpu') : null;
+    if (context) {
+      const format = (gpu ?? globalThis.navigator?.gpu)?.getPreferredCanvasFormat?.() ?? 'bgra8unorm';
+      context.configure({ device, format, alphaMode: 'premultiplied' });
+      surface = { kind: 'webgpu', context, format, device };
+    }
+    else {
+      const flat = target.getContext('2d');
+      if (!flat) throw Object.assign(new Error('This canvas is drawn by the graphics card, which is no longer in use. Pass a new canvas for the CPU frames.'), { code: 'canvas-taken' });
+      surface = { kind: '2d', context: flat };
+    }
+    surfaces.set(target, surface);
+    return surface;
+  }
+  const putFrame = (context, data, width, height) => context.putImageData(typeof ImageData === 'function' ? new ImageData(data, width, height) : { data, width, height, colorSpace: 'srgb' }, 0, 0);
+  async function frameOnGpu(source, target, width, height, sw, sh, grade, seed, lut, amount, settings) {
+    const bytes = width * height * 4, external = isExternalSource(source);
+    grow(bytes);
+    const surface = target ? surfaceOf(target, width, height) : null, printing = settings && settings.amount, onCard = printing && GPU_PRINT_LOOKS.includes(settings.look);
+    const draws = surface?.kind === 'webgpu' && !(printing && !onCard);
+    let uniform = null;
+    const first = encoder => { unpackPass(encoder, source, external, width, height, sw, sh); if ((grade && !isIdentityGrade(grade)) || (lut && amount)) uniform = gradePass(encoder, width, 0, width * height, grade, seed, lut, amount); };
+    const last = encoder => draws ? presentPass(encoder, surface, width, height) : encoder.copyBufferToBuffer(pixels, 0, readback, 0, bytes);
+    try {
+      if (onCard) await printOnGpu(width, height, settings, first, last);
+      else await submit(encoder => { first(encoder); last(encoder); });
+    }
+    finally { uniform?.destroy?.(); }
+    // A VideoFrame may be closed as soon as this resolves, so wait until the card has used it.
+    if (draws) { if (typeof globalThis.VideoFrame === 'function' && source instanceof globalThis.VideoFrame) await device.queue.onSubmittedWorkDone?.(); return null; }
+    const out = await readInto(new Uint8ClampedArray(bytes), 0, bytes);
+    if (printing && !onCard) printPixels(out, width, height, settings, out);
+    if (surface?.kind === 'webgpu') { device.queue.writeBuffer(pixels, 0, out); await submit(encoder => presentPass(encoder, surface, width, height)); return null; }
+    if (surface) putFrame(surface.context, out, width, height);
+    return target ? null : out;
+  }
+  function frameOnCpu(source, target, width, height, grade, seed, lut, amount, settings) {
+    const surface = target ? surfaceOf(target, width, height) : null;
+    let context = surface?.context;
+    if (!context) {
+      const scratch = typeof OffscreenCanvas === 'function' ? new OffscreenCanvas(width, height) : globalThis.document?.createElement?.('canvas');
+      if (!scratch) throw new Error('Frames without a target canvas need OffscreenCanvas or a document on the CPU.');
+      scratch.width = width; scratch.height = height;
+      context = scratch.getContext('2d', { willReadFrequently: true });
+    }
+    context.imageSmoothingEnabled = false;
+    context.clearRect?.(0, 0, width, height);
+    context.drawImage(source, 0, 0, width, height);
+    const data = context.getImageData(0, 0, width, height).data;
+    if (grade && !isIdentityGrade(grade)) gradePixels(data, width, height, grade, { seed });
+    if (lut && amount) applyLut(data, width, height, lut, { amount });
+    if (settings && settings.amount) printPixels(data, width, height, settings, data);
+    if (target) { putFrame(context, data, width, height); return null; }
+    return data;
+  }
+
+  /**
+   * One camera or video frame (a `VideoFrame`, `<video>`, canvas, `ImageBitmap` or image) through grade, LUT and print, onto `target`.
+   * On WebGPU the frame goes source → card → canvas with no read-back (a print reads back its 1 KB histogram; Floyd–Steinberg reads the
+   * frame back for the CPU). Without `target` the RGBA pixels come back. Frames queue in call order with `run` and `print`.
+   */
+  function frame(source, { target = null, width, height, grade = null, seed = 0, lut = null, amount = 1, print: look = null, signal: callSignal } = {}) {
+    try {
+      if (destroyed) throw new Error('This pixel processor was destroyed.');
+      const size = frameSourceSize(source);
+      if (!size.width || !size.height) throw new RangeError('The frame source has no picture yet.');
+      const w = width ?? size.width, h = height ?? size.height;
+      if (![w, h, size.width, size.height].every(n => Number.isInteger(n) && n >= 1 && n <= GPU_PIXEL_LIMITS.side) || w * h > GPU_PIXEL_LIMITS.pixels) throw new RangeError(`Frames are whole pixels, up to ${GPU_PIXEL_LIMITS.side} per side and 16 million in all.`);
+      if (target !== null && typeof target?.getContext !== 'function') throw new TypeError('The frame target must be a canvas.');
+      const resolved = grade === null ? null : resolve(grade);
+      if (resolved && (!Number.isInteger(seed) || seed < 0 || seed > GRADE_LIMITS.seed)) throw new RangeError('Grade seed must be a whole number from 0 to 4294967295.');
+      if (lut !== null && !isLut(lut)) throw new TypeError('Use a LUT from parseCubeLut, createLut or filmLut.');
+      if (lut !== null && (typeof amount !== 'number' || !Number.isFinite(amount) || amount < 0 || amount > 1)) throw new RangeError('LUT amount must be a number from 0 to 1.');
+      const settings = look === null ? null : resolvePrint(typeof look === 'string' ? { look } : look);
+      return enqueue(async () => {
+        callSignal?.throwIfAborted?.();
+        let out, used = backend;
+        if (backend === 'webgpu') {
+          try { out = await frameOnGpu(source, target, w, h, size.width, size.height, resolved, seed, lut, amount, settings); }
+          catch (error) {
+            if (!fallback || error?.code === 'canvas-taken') throw error;
+            cpu(error?.message || 'The graphics card failed.');
+            used = 'cpu';
+          }
+        }
+        if (used === 'cpu') out = frameOnCpu(source, target, w, h, resolved, seed, lut, amount, settings);
+        callSignal?.throwIfAborted?.();
+        return Object.freeze({ backend: used, width: w, height: h, ...(target ? {} : { pixels: out }) });
+      });
+    }
+    catch (error) { return Promise.reject(error); }
   }
   // Runs wait their turn in call order; a failed run never blocks the next.
   function enqueue(task) { const job = queue.then(task); queue = job.catch(() => {}); return job; }
@@ -457,7 +641,13 @@ export async function createGpuPixelProcessor({ gpu = globalThis.navigator?.gpu,
         callSignal?.throwIfAborted?.();
         if (!settings.amount) return rgba;
         if (backend !== 'webgpu' || !GPU_PRINT_LOOKS.includes(settings.look)) return printPixels(rgba, width, height, settings, rgba);
-        try { await printOnGpu(rgba, width, height, settings); }
+        try {
+          const bytes = width * height * 4;
+          grow(bytes);
+          device.queue.writeBuffer(pixels, 0, rgba.subarray(0, bytes));
+          await printOnGpu(width, height, settings, null, encoder => encoder.copyBufferToBuffer(pixels, 0, readback, 0, bytes));
+          await readInto(rgba, 0, bytes);
+        }
         catch (error) {
           if (!fallback) throw error;
           cpu(error?.message || 'The graphics card failed.');
@@ -510,12 +700,13 @@ export async function createGpuPixelProcessor({ gpu = globalThis.navigator?.gpu,
     gradePixels: (rgba, width, height, grade = 'original', { seed = 0, rows, signal: s } = {}) => run(rgba, width, height, { grade, seed, rows, signal: s }),
     applyLut: (rgba, width, height, lut, { amount = 1, rows, signal: s } = {}) => run(rgba, width, height, { lut, amount, rows, signal: s }),
     print,
+    frame,
     /** Where a print with these settings runs now: `webgpu`, or `cpu` for Floyd–Steinberg and after a fallback. */
     printBackend: (options = {}) => backend === 'webgpu' && GPU_PRINT_LOOKS.includes(resolvePrint(options).look) ? 'webgpu' : 'cpu',
     destroy() {
       if (destroyed) return;
       destroyed = true;
-      for (const buffer of [pixels, readback, decode, encode, printer?.tables, printer?.counts, printer?.work, printer?.uniform]) buffer?.destroy?.();
+      for (const buffer of [pixels, readback, decode, encode, printer?.tables, printer?.counts, printer?.work, printer?.uniform, framer?.uniform, framer?.texture]) buffer?.destroy?.();
       if (!given) device?.destroy?.();
     },
   });

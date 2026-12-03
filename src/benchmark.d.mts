@@ -1,7 +1,7 @@
 import type { GpuPixelProcessor } from './gpu-pixels.mjs';
 export declare const BENCHMARK_LIMITS: Readonly<{ minSide: number; maxSide: number; minMs: number; maxMs: number; maxRuns: number }>;
 export declare const BENCHMARK_DEFAULTS: Readonly<{ width: number; height: number; warmup: number; minRuns: number; maxRuns: number; budgetMs: number }>;
-export type BenchmarkOperation = Readonly<{ id: string; title: string; group: 'pixels' | 'gpu' | 'text' | 'canvas'; perPixel: boolean; run: (input: unknown) => unknown }>;
+export type BenchmarkOperation = Readonly<{ id: string; title: string; group: 'pixels' | 'gpu' | 'text' | 'canvas'; perPixel: boolean; /** Needs `createCanvas` as well (the GPU camera-frame case). */ canvas?: boolean; run: (input: unknown) => unknown }>;
 /** Every operation, in report order. */
 export declare const BENCHMARK_OPERATIONS: readonly BenchmarkOperation[];
 export type BenchmarkStats = Readonly<{ runs: number; min: number; median: number; p95: number; max: number; mean: number }>;

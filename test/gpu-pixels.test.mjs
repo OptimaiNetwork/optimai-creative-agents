@@ -313,3 +313,210 @@ test('the print shader keeps the CPU constants (drift guard)', () => {
   for (const text of ['54u * (word & 255u) + 183u', 'dark * 64u >', 'dark * 4096u >', '* 4096.0 + 0.5', '(c * ink + vec3<u32>(127u)) / 255u', '* i32(p.mix) + 128) >> 8u', '(cu - cv) * c * cell', 'sqrt(t / PI) * cell', 'gain(clamp(1.0 - f32(box)']) assert.ok(GPU_PRINT_SHADER.includes(text), text);
   for (const entry of ['histogram', 'cells', 'dither', 'rows', 'cols', 'halftone']) assert.match(GPU_PRINT_SHADER, new RegExp(`fn ${entry}\\(`));
 });
+
+// ── Camera and video frames ─────────────────────────────────────────────────
+
+import { GPU_PRESENT_SHADER, frameSourceSize, gpuFrameShader } from '../src/gpu-pixels.mjs';
+
+// A frame source: RGBA pixels with a size, like a canvas or bitmap the fakes can read.
+const source = (width = 48, height = 32, extra = {}) => ({ width, height, pixels: card(width, height), ...extra });
+const sample = (from, w, h) => {
+  const out = new Uint8ClampedArray(w * h * 4);
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) { const s = (Math.floor(y * from.height / h) * from.width + Math.floor(x * from.width / w)) * 4; out.set(from.pixels.subarray(s, s + 4), (y * w + x) * 4); }
+  return out;
+};
+// A 2D canvas whose drawImage samples like the frame shader (nearest), so both paths can be compared byte for byte.
+function flatCanvas({ webgpu = null } = {}) {
+  const canvas = { width: 300, height: 150, kinds: [], image: null };
+  const flat = {
+    drawImage(from, x, y, w, h) { canvas.image = sample(from, w, h); },
+    getImageData: (x, y, w, h) => ({ data: new Uint8ClampedArray(canvas.image ?? new Uint8ClampedArray(w * h * 4)), width: w, height: h }),
+    putImageData(image) { canvas.image = new Uint8ClampedArray(image.data); },
+    clearRect() {},
+  };
+  canvas.getContext = kind => { canvas.kinds.push(kind); if (kind === 'webgpu') return webgpu ? (canvas.gpu = webgpu(canvas)) : null; if (canvas.gpu) return null; return flat; };
+  return canvas;
+}
+const cpuFrame = (from, w, h, { grade, seed = 0, lut, amount = 1, print } = {}) => {
+  const px = sample(from, w, h);
+  if (grade) gradePixels(px, w, h, grade, { seed });
+  if (lut) applyLut(px, w, h, lut, { amount });
+  if (print) printPixels(px, w, h, typeof print === 'string' ? { look: print } : print, px);
+  return px;
+};
+
+/**
+ * A fake WebGPU device for frames that runs each pass by its entry point: `unpack` samples the source like the shader, `main` (the grade)
+ * inverts RGB, `histogram` counts luma, `dither`/`halftone` print with the test's settings, and the render pass copies the pixel buffer to
+ * the canvas texture. So the test sees exactly which steps ran, in which submit, and which bytes reached the canvas.
+ */
+function fakeFrameGpu(stand = null, { failAt = 0 } = {}) {
+  const log = { submits: 0, entries: [], copies: 0, imports: 0, textures: 0, maps: 0, configure: null, done: 0, formats: [] };
+  const buffer = ({ size }) => { const data = new Uint8Array(size), b = { size, data, destroy() {}, mapAsync: async () => { log.maps++; }, getMappedRange: (o, n) => data.slice(o, o + n).buffer, unmap() {} }; return b; };
+  let pending = [];
+  const device = {
+    lost: new Promise(() => {}),
+    queue: {
+      writeBuffer(target, offset, src) { const bytes = ArrayBuffer.isView(src) ? new Uint8Array(src.buffer, src.byteOffset, src.byteLength) : new Uint8Array(src); target.data.set(bytes, offset); },
+      copyExternalImageToTexture({ source: from }, { texture }, size) { log.copies++; assert.deepEqual(size, [texture.width, texture.height]); texture.pixels = from.pixels; texture.from = from; },
+      submit() { log.submits++; for (const run of pending) run(); pending = []; },
+      onSubmittedWorkDone: async () => { log.done++; },
+    },
+    createBuffer: buffer,
+    createTexture: ({ size: [width, height], format }) => { log.textures++; assert.equal(format, 'rgba8unorm'); return { width, height, destroy() {}, createView() { return { texture: this }; } }; },
+    importExternalTexture: ({ source: from }) => { log.imports++; return { external: from }; },
+    createShaderModule: ({ code }) => ({ code }),
+    createBindGroupLayout: options => options,
+    createPipelineLayout: options => options,
+    createComputePipeline: ({ compute }) => ({ entry: compute.entryPoint, getBindGroupLayout: () => ({}) }),
+    createRenderPipeline: ({ fragment }) => { log.formats.push(fragment.targets[0].format); return { entry: 'present', getBindGroupLayout: () => ({}) }; },
+    createBindGroup: ({ entries }) => ({ entries }),
+    createCommandEncoder() {
+      const steps = [];
+      const run = (entry, group, view) => {
+        log.entries.push(entry);
+        steps.push(() => {
+          const [pixelsEntry, settings, third] = group.entries.map(e => e.resource), rgba = pixelsEntry.buffer.data.subarray(0, pixelsEntry.size);
+          const words = new Uint32Array(settings.buffer.data.buffer), [width, height] = words;
+          if (entry === 'unpack') { const from = third.external ?? third.texture.from; rgba.set(sample(from, width, height)); }
+          if (entry === 'main') for (let i = 0; i < rgba.length; i++) if ((i & 3) !== 3) rgba[i] = 255 - rgba[i];
+          if (entry === 'histogram') { const counts = new Uint32Array(third.buffer.data.buffer); for (let i = 0; i < rgba.length; i += 4) counts[(54 * rgba[i] + 183 * rgba[i + 1] + 19 * rgba[i + 2] + 128) >> 8]++; }
+          if (entry === 'dither' || entry === 'halftone') printPixels(rgba, width, height, stand, rgba);
+          if (entry === 'present') view.texture.image = new Uint8ClampedArray(rgba);
+        });
+      };
+      return {
+        clearBuffer(target, offset, size) { steps.push(() => target.data.fill(0, offset, offset + size)); },
+        beginComputePass() { let entry, group; return { setPipeline(p) { entry = p.entry; }, setBindGroup(_, g) { group = g; }, dispatchWorkgroups() { run(entry, group); }, end() {} }; },
+        beginRenderPass({ colorAttachments: [{ view, loadOp, storeOp }] }) { assert.equal(loadOp, 'clear'); assert.equal(storeOp, 'store'); let group; return { setPipeline() {}, setBindGroup(_, g) { group = g; }, draw(n) { assert.equal(n, 3); run('present', group, view); }, end() {} }; },
+        copyBufferToBuffer(from, fromOffset, to, toOffset, size) { steps.push(() => to.data.set(from.data.subarray(fromOffset, fromOffset + size), toOffset)); },
+        finish: () => { pending.push(...steps); return {}; },
+      };
+    },
+    pushErrorScope() {},
+    popErrorScope: async () => log.submits === failAt ? { message: 'Fake frame failure.' } : null,
+    destroy() {},
+  };
+  // A WebGPU canvas context: getCurrentTexture's view lands the present pass's bytes on the canvas.
+  const webgpu = canvas => ({ configure(options) { log.configure = options; }, getCurrentTexture() { const texture = { createView: () => ({ texture }) }; Object.defineProperty(texture, 'image', { set(v) { canvas.image = v; } }); return texture; } });
+  return { gpu: { requestAdapter: async () => ({ requestDevice: async () => device }), getPreferredCanvasFormat: () => 'bgra8unorm' }, device, log, webgpu };
+}
+
+test('frame sources report their pixel size the way browsers name it', () => {
+  assert.deepEqual(frameSourceSize({ displayWidth: 1280, displayHeight: 720, codedWidth: 1296, width: 9 }), { width: 1280, height: 720 });
+  assert.deepEqual(frameSourceSize({ videoWidth: 640, videoHeight: 480, width: 300, height: 150 }), { width: 640, height: 480 });
+  assert.deepEqual(frameSourceSize({ naturalWidth: 800, naturalHeight: 600, width: 80, height: 60 }), { width: 800, height: 600 });
+  assert.deepEqual(frameSourceSize({ width: 32, height: 16 }), { width: 32, height: 16 });
+  assert.deepEqual(frameSourceSize({ videoWidth: 0, videoHeight: 0 }), { width: 0, height: 0 }, 'A video before its first frame has no size.');
+  assert.deepEqual(frameSourceSize(null), { width: 0, height: 0 });
+});
+
+test('without WebGPU a frame is drawn, graded, LUT-ed and printed on the CPU, onto the canvas or back as pixels', async () => {
+  const processor = await createGpuPixelProcessor({ gpu: null }), from = source(), options = { grade: 'warm', seed: 3, lut: filmLut('matte'), amount: 0.5, print: { look: 'riso', scale: 2 } };
+  const target = flatCanvas(), result = await processor.frame(from, { target, ...options });
+  assert.deepEqual({ ...result }, { backend: 'cpu', width: 48, height: 32 });
+  assert.deepEqual([target.width, target.height], [48, 32], 'The canvas takes the frame size.');
+  assert.deepEqual(target.image, cpuFrame(from, 48, 32, options));
+  assert.deepEqual(target.kinds, ['2d'], 'The CPU path never asks for a WebGPU context.');
+  const scaled = await processor.frame(from, { target, width: 20, height: 13, print: 'bayer' });
+  assert.deepEqual([scaled.width, target.width, target.height], [20, 20, 13]);
+  assert.deepEqual(target.image, cpuFrame(from, 20, 13, { print: 'bayer' }));
+  const Offscreen = globalThis.OffscreenCanvas;
+  globalThis.OffscreenCanvas = class { constructor(w, h) { const c = flatCanvas(); Object.assign(c, { width: w, height: h }); return c; } };
+  try {
+    const back = await processor.frame(from, { grade: 'noir', seed: 2 });
+    assert.equal(back.backend, 'cpu'); assert.deepEqual(back.pixels, cpuFrame(from, 48, 32, { grade: 'noir', seed: 2 }));
+  } finally { if (Offscreen) globalThis.OffscreenCanvas = Offscreen; else delete globalThis.OffscreenCanvas; }
+});
+
+test('frames refuse what the image calls refuse, plus sources with no picture and canvases that are not canvases', async () => {
+  const processor = await createGpuPixelProcessor({ gpu: null });
+  await assert.rejects(processor.frame({ videoWidth: 0, videoHeight: 0 }), /no picture yet/);
+  await assert.rejects(processor.frame(source(), { width: 9000, height: 10 }), /8192 per side/);
+  await assert.rejects(processor.frame(source(), { width: 4.5 }), /whole pixels/);
+  await assert.rejects(processor.frame(source(), { target: {} }), /must be a canvas/);
+  await assert.rejects(processor.frame(source(), { grade: 'sepia' }), /supported grade preset/);
+  await assert.rejects(processor.frame(source(), { lut: { size: 3 } }), /Use a LUT from/);
+  await assert.rejects(processor.frame(source(), { print: 'woodcut' }), /supported print look/);
+  await assert.rejects(processor.frame(source(), { target: flatCanvas(), signal: AbortSignal.abort(new Error('Stopped.')) }), /Stopped/);
+  processor.destroy();
+  await assert.rejects(processor.frame(source()), /destroyed/);
+});
+
+test('on WebGPU a canvas source is copied on the card, graded and drawn on a WebGPU canvas in one submit with no read-back', async () => {
+  const fake = fakeFrameGpu(), processor = await createGpuPixelProcessor({ gpu: fake.gpu }), from = source(), target = flatCanvas({ webgpu: fake.webgpu });
+  const result = await processor.frame(from, { target, grade: 'noir', seed: 4 });
+  assert.deepEqual({ ...result }, { backend: 'webgpu', width: 48, height: 32 });
+  assert.deepEqual(target.image, inverted(sample(from, 48, 32)), 'Unpacked, graded (the fake inverts) and drawn.');
+  assert.deepEqual(fake.log.entries, ['unpack', 'main', 'present']);
+  assert.deepEqual([fake.log.submits, fake.log.maps, fake.log.copies, fake.log.imports], [1, 0, 1, 0], 'One submit and nothing read back.');
+  assert.deepEqual(fake.log.configure, { device: fake.device, format: 'bgra8unorm', alphaMode: 'premultiplied' });
+  assert.deepEqual(fake.log.formats, ['bgra8unorm']);
+  // Same size: the copy texture, the canvas setup and the draw pipeline are reused; a new size makes a new texture.
+  await processor.frame(from, { target });
+  await processor.frame(source(20, 10), { target });
+  assert.deepEqual(fake.log.entries.slice(3), ['unpack', 'present', 'unpack', 'present'], 'No grade, no grade pass.');
+  assert.deepEqual([fake.log.textures, fake.log.formats.length, target.kinds.filter(k => k === 'webgpu').length], [2, 1, 1]);
+  assert.deepEqual(target.image, sample(source(20, 10), 20, 10));
+});
+
+test('a VideoFrame is imported without a copy and kept until the card is done; pixels come back when there is no canvas', async () => {
+  const Frame = globalThis.VideoFrame;
+  globalThis.VideoFrame = class { constructor(from) { Object.assign(this, { displayWidth: from.width, displayHeight: from.height, codedWidth: from.width + 16, pixels: from.pixels }); } };
+  try {
+    const fake = fakeFrameGpu(), processor = await createGpuPixelProcessor({ gpu: fake.gpu }), frame = new globalThis.VideoFrame(source(64, 36));
+    const target = flatCanvas({ webgpu: fake.webgpu });
+    await processor.frame(frame, { target, width: 32, height: 18, grade: 'punchy' });
+    assert.deepEqual([fake.log.imports, fake.log.copies, fake.log.done], [1, 0, 1], 'Imported, never copied, and the frame is held until the work is done.');
+    assert.deepEqual(target.image, inverted(sample(frame, 32, 18)));
+    const back = await processor.frame(frame, { grade: 'punchy' });
+    assert.deepEqual(back.pixels, inverted(sample(frame, 64, 36)), 'Without a canvas the frame is read back.');
+    assert.deepEqual([fake.log.maps, fake.log.done], [1, 1]);
+  } finally { if (Frame) globalThis.VideoFrame = Frame; else delete globalThis.VideoFrame; }
+});
+
+test('frame prints stay on the card around the histogram; Floyd–Steinberg and 2D canvases read the frame back', async () => {
+  const stand = { look: 'bayer', scale: 2, amount: 80 }, fake = fakeFrameGpu(stand), processor = await createGpuPixelProcessor({ gpu: fake.gpu }), from = source(61, 37);
+  const target = flatCanvas({ webgpu: fake.webgpu });
+  await processor.frame(from, { target, grade: 'cool', print: stand });
+  const graded = inverted(sample(from, 61, 37));
+  assert.deepEqual(target.image, printPixels(graded, 61, 37, stand));
+  assert.deepEqual(fake.log.entries, ['unpack', 'main', 'histogram', 'cells', 'dither', 'present']);
+  assert.deepEqual([fake.log.submits, fake.log.maps], [2, 1], 'Two submits; only the 1 KB histogram is read back.');
+  // Floyd–Steinberg: the card grades, the frame comes back for the CPU, then goes up again to be drawn.
+  await processor.frame(from, { target, grade: 'cool', print: 'floyd-steinberg' });
+  assert.deepEqual(fake.log.entries.slice(6), ['unpack', 'main', 'present']);
+  assert.deepEqual(target.image, printPixels(graded, 61, 37, { look: 'floyd-steinberg' }));
+  // A canvas that already has a 2D context keeps it and gets the read-back frame.
+  const flat = flatCanvas(); flat.getContext('2d');
+  await processor.frame(from, { target: flat, print: stand });
+  assert.deepEqual(flat.image, printPixels(sample(from, 61, 37), 61, 37, stand));
+  assert.equal(processor.printBackend(stand), 'webgpu');
+});
+
+test('a refused frame falls back to the CPU, except on a canvas the card already draws, which asks for a new canvas', async () => {
+  const from = source();
+  const flatFail = fakeFrameGpu(null, { failAt: 1 }), first = await createGpuPixelProcessor({ gpu: flatFail.gpu }), flat = flatCanvas();
+  const result = await first.frame(from, { target: flat, grade: 'warm', seed: 1 });
+  assert.equal(result.backend, 'cpu'); assert.equal(first.backend, 'cpu'); assert.match(first.reason, /Fake frame failure/);
+  assert.deepEqual(flat.image, cpuFrame(from, 48, 32, { grade: 'warm', seed: 1 }), 'The 2D canvas gets the exact CPU frame.');
+  const later = fakeFrameGpu(null, { failAt: 2 }), second = await createGpuPixelProcessor({ gpu: later.gpu }), shown = flatCanvas({ webgpu: later.webgpu });
+  await second.frame(from, { target: shown });
+  await assert.rejects(second.frame(from, { target: shown, grade: 'noir' }), error => error.code === 'canvas-taken' && /Pass a new canvas/.test(error.message));
+  assert.equal(second.backend, 'cpu');
+  const fresh = flatCanvas({ webgpu: later.webgpu });
+  assert.equal((await second.frame(from, { target: fresh, grade: 'noir' })).backend, 'cpu', 'A new canvas carries on, on the CPU.');
+  assert.deepEqual(fresh.image, cpuFrame(from, 48, 32, { grade: 'noir' }));
+  const strict = await createGpuPixelProcessor({ gpu: fakeFrameGpu(null, { failAt: 1 }).gpu, fallback: false });
+  await assert.rejects(strict.frame(from, { target: flatCanvas() }), /Fake frame failure/);
+});
+
+test('the frame shaders read the right texture kind and draw exact, premultiplied bytes (drift guard)', () => {
+  const copy = gpuFrameShader(), external = gpuFrameShader(true);
+  assert.match(copy, /texture_2d<f32>/); assert.match(copy, /f\.height\), 0\)/, 'An RGBA8 texture is read at mip level 0.');
+  assert.match(external, /texture_external/); assert.doesNotMatch(external, /, 0\);/, 'External textures take no mip level.');
+  for (const code of [copy, external]) { assert.match(code, /fn unpack\(/); assert.match(code, /x \* f\.sw \/ f\.width/); assert.match(code, /\* 255\.0 \+ 0\.5/); }
+  assert.match(GPU_PRESENT_SHADER, /@vertex fn vertex/); assert.match(GPU_PRESENT_SHADER, /@fragment fn fragment/);
+  assert.match(GPU_PRESENT_SHADER, /var<storage, read> pixels/); assert.match(GPU_PRESENT_SHADER, /c\.rgb \* c\.a, c\.a/);
+  assert.equal(GPU_PIXEL_LIMITS.side, 8192);
+});
