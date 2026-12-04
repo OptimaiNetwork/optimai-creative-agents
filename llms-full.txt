@@ -7,7 +7,7 @@ How to work with this SDK:
 - A recipe is a portable v1 JSON manifest: a reviewed template ID, approved setting values and a creative brief. It never carries code, model URLs or credentials.
 - Scaffold with `npm run create`, validate with `node scripts/verify.mjs path/to/agent.json`, and run `npm test` before proposing a change.
 - Import the public subpaths below; each module ships a `.d.mts` declaration beside it. Files without a subpath are internal. `npm run mcp` starts the local stdio MCP adapter.
-- Optional peers stay optional and pinned: `@mlc-ai/web-llm@0.2.85`, `@mediapipe/tasks-vision@1.1.0`, `three@0.186.1`, `mediabunny@1.62.1`, `@huggingface/transformers@4.3.2`, `onnxruntime-web@1.31.1`. Canvas, catalog, color, crop, verify and beat modules need none.
+- Optional peers stay optional and pinned: `@mlc-ai/web-llm@0.2.85`, `@mediapipe/tasks-vision@1.1.0`, `three@0.186.1`, `mediabunny@1.62.1`, `@huggingface/transformers@4.3.2`, `onnxruntime-web@1.31.1`, `@sparkjsdev/spark@2.4.0`. Canvas, catalog, color, crop, verify and beat modules need none.
 - Selected media stays on the device. Media generation, accounts and billing belong to the host application, not this SDK.
 
 ## Templates
@@ -577,11 +577,21 @@ Declared in `src/scene-3d-runtime.d.mts`, implemented in `src/scene-3d-runtime.m
 import type { MotionPreferenceLike } from './accessibility.mjs';
 import type { Object3D } from 'three';
 import type { Agent3DCamera, Agent3DDemo, Agent3DSettings } from './scene-3d.mjs';
+import type { SplatFormat, SplatPreview, SplatUp, Splats } from './splat.mjs';
+/** The two classes the stage uses from the optional `@sparkjsdev/spark` peer (2.4.0). */
+export type SplatRuntime = {
+  SparkRenderer: new (options: { renderer: InstanceType<typeof import('three').WebGLRenderer>; onDirty?: () => void }) => Object3D & { dispose(): void };
+  /** `fileType` is Spark's `SplatFileType.SPLAT` (the string 'splat'), typed loosely so Spark's own enum is accepted. */
+  SplatMesh: new (options: { fileBytes: Uint8Array; fileType?: any; fileName?: string }) => Object3D & { initialized: Promise<unknown>; dispose(): void };
+};
+export type Agent3DSplatImport = { name: string; count: number; shown: number; format: SplatFormat; shade: Splats['shade']; up: SplatUp };
 export type Scene3DRuntime = {
   THREE: typeof import('three');
   OrbitControls: typeof import('three/addons/controls/OrbitControls.js').OrbitControls;
   GLTFLoader: typeof import('three/addons/loaders/GLTFLoader.js').GLTFLoader;
   RoomEnvironment: typeof import('three/addons/environments/RoomEnvironment.js').RoomEnvironment;
+  /** Optional: a bundled Spark runtime for live splats; otherwise `importSplat` loads the peer on first use. */
+  Spark?: SplatRuntime;
 };
 export type Agent3DController = {
   update(settings: Agent3DSettings): void;
@@ -590,12 +600,20 @@ export type Agent3DController = {
   fit(): void;
   zoom(direction: 'in' | 'out'): void;
   importGLB(bytes: ArrayBuffer, filename: string): Promise<{ name: string; vertices: number }>;
+  /** Show a Gaussian splat live on the GPU: bytes are read and budgeted by `prepareSplatPreview` (or pass a preview you already made), then drawn by Spark. Lighting does not apply; orbit, turntable and png do. */
+  importSplat(source: ArrayBuffer | ArrayBufferView | SplatPreview, filename: string, options?: { budget?: number; up?: SplatUp; spark?: SplatRuntime }): Promise<Agent3DSplatImport>;
+  /** Re-orient the current splat (which capture axis points up) and refit the camera. */
+  splatUp(up: SplatUp): void;
   png(): Promise<Blob>;
   configuration(): Record<string, unknown>;
   dispose(): void;
 };
 export type Scene3DController = Agent3DController;
 export function loadScene3DRuntime(): Promise<Scene3DRuntime>;
+/** Load the optional `@sparkjsdev/spark@2.4.0` peer; throws a clear install message when it is absent. */
+export function loadSplatRuntime(): Promise<SplatRuntime>;
+/** Turn about x that brings each capture's up axis to +Y. */
+export const SPLAT_UP_TURNS: Readonly<Record<SplatUp, number>>;
 export function createScene3DStage(container: HTMLElement, initial: Agent3DSettings, options?: { runtime?: Scene3DRuntime; onError?: (message: string) => void; signal?: AbortSignal; /** Reduced-motion source; defaults to the device query. */ motion?: MotionPreferenceLike }): Promise<Scene3DController>;
 /** Synchronous host adapter for already bundled/reviewed Three modules. */
 export function createScene3DStageWithRuntime(container: HTMLElement, initial: Agent3DSettings, onError: ((message: string) => void) | undefined, runtime: Scene3DRuntime, options?: { motion?: MotionPreferenceLike }): Scene3DController;
@@ -3556,6 +3574,21 @@ drawSplatPreview(canvas, preview, { ...SPLAT_VIEWS.isometric, yaw: slider.valueA
 
 `prepareSplatPreview` returns the reduced `splats`, their `bounds`, the file's `count`, how many are `shown`, and its `format`, `shade` and `harmonics`. `drawSplatPreview` draws at the canvas's own size into any 2D canvas (an `OffscreenCanvas` works too) and returns the render counts plus `ms`. Shrink the canvas for a quick draft while a slider moves, then redraw at full size when it stops. `SPLAT_VIEWS` names the four turntable views (`isometric`, `front`, `side`, `top`) that match the 3D stage's camera buttons.
 
+###### Live splats on the GPU (optional Spark peer)
+
+The still above needs nothing. For a splat you can orbit at full frame rate, the 3D stage hands it to [Spark](https://sparkjs.dev/) (MIT, World Labs), an optional pinned peer: `npm install --save-exact @sparkjsdev/spark@2.4.0`. Spark 2.4 needs `three >=0.180.0`, which the pinned `three@0.186.1` meets. It has no install script and no dependencies, and its module (WASM inlined) is about 2.7 MB minified, roughly 1 MB gzipped, so load it only when a splat arrives.
+
+```js
+import { createScene3DStage } from '@optimai/creative-agents/scene-3d-runtime';
+const stage = await createScene3DStage(container, settings);
+const spark = await import('@sparkjsdev/spark');                 // or let importSplat load the peer itself
+const result = await stage.importSplat(bytes, file.name, { spark, budget: 150_000 });
+// → { name, count, shown, format, shade, up: '-y' }; orbit, camera(), zoom(), fit(), turntable and png() now draw the splat on the GPU
+stage.splatUp('z');                                              // which capture axis points up; the camera refits
+```
+
+`importSplat` validates and budgets the bytes with `prepareSplatPreview` first (pass a preview you already made to skip the second read), so Spark only ever parses the compact `.splat` this package wrote: never the raw file, never a URL. The subject is turned upright (`up` defaults to `-y` for trainer captures and `y` for point clouds), scaled to the stage and stood on the floor from the floater-trimmed bounds. A `SparkRenderer` joins the scene once and its sort updates are folded into a single redraw, so the on-demand stage stays idle when nothing moves. Splats keep the light they were captured in, so lighting presets and material overrides do not apply. A newer import, a demo or `dispose()` cancels a pending import and frees its mesh, and a Spark failure leaves the previous subject in place. When the peer is missing, `importSplat` throws an install message. Catch it and keep the `drawSplatPreview` still as the fallback. A host that bundles Spark can pass it once as `Spark` in the runtime given to `createScene3DStageWithRuntime`. `configuration()` records the splat's `count`, `shown`, `format` and `up`; the splat data itself stays with the creator.
+
 #### Camera effects and face-driven avatars
 
 `camera-runtime`, `camera-renderer`, `camera-tracking` and `camera-worker` are reusable public modules. They do not import Studio services. The host owns camera permission, selected media decoding, its render loop, snapshot/recording UI and any subsequent handoff. Basic clean/neon/prism/duotone/film canvas effects and the original avatar demo do not require a face-model download. Halo anchoring and face-driven avatar controls use a local Face Landmarker worker.
@@ -3953,7 +3986,7 @@ A broader host can add these reviewed runtime adapters:
 | Typography | `typeset` → `fitTitle`, `breakLines`, `opticalSize`, `canvasMeasure`; `text-placement` → `placeTextBlock`, `chooseTitleInk`, `fitScrim`, `regionInterest` | Balanced or paragraph line breaks and optical tracking and leading for titles, against any measure function; title placement in the calmest region of a focus map and the lightest scrim that keeps an ink readable; Node and browser |
 | Browser vision | `vision-runtime` → `downloadVisionModel`, `runBrowserVision` | PNG and analysis; selected-agent setup policy, reviewed local worker and WASM assets |
 | Browser writing | `browser-writing-runtime` → `createBrowserAgentRuntime` | Validated written artifact; selected-agent setup policy, supported WebGPU device and local worker |
-| 3D scene | `scene-3d` → `scene3DRecipeSettings`; `scene-3d-runtime` → `createScene3DStage` | Procedural/local GLB WebGL stage, PNG and scene recipe; optional reviewed Three peer |
+| 3D scene | `scene-3d` → `scene3DRecipeSettings`; `scene-3d-runtime` → `createScene3DStage`, `importSplat`, `splatUp`, `loadSplatRuntime` | Procedural/local GLB WebGL stage, live Gaussian splats on the optional `@sparkjsdev/spark@2.4.0` peer, PNG and scene recipe; optional reviewed Three peer |
 | Gaussian splats | `splat` → `readSplatFile`, `writeSplatFile`, `reduceSplats`, `splatBounds`, `splatOrbitCamera`, `renderSplats`, `detectSplatFormat`, `prepareSplatPreview`, `drawSplatPreview`, `SPLAT_VIEWS` | Bounded reading of trainer `.ply`, point-cloud `.ply` and `.splat` captures, a compact `.splat` writer, a budgeted reduction and a CPU preview into any RGBA pixels, and a read-once still viewer for a 2D canvas with named turntable views; Node and browser, no dependency |
 | Camera effects/avatar | `camera-runtime`, `camera-renderer`, `camera-tracking`, `camera-worker`, `landmark-filter` | Canvas effects and original face-driven avatar; explicit permission and local verified tracking worker |
 | Music visuals | `music-reactive` → `createMusicReactiveRenderer`, `beat-tracker`; `offline-analyser` → `createOfflineAnalyser` | Measured spectrum looks with an optional flash-limited beat pulse; the host owns the audio graph, playback and recording. The offline analyser reads a decoded song at any time with live `AnalyserNode` bytes, for frame-by-frame export; Node and browser |

@@ -156,7 +156,7 @@ test('core stays dependency-free and browser peers are optional, pinned and isol
   assert.equal(pkg.private, true);
   assert.equal(pkg.name, '@optimai/creative-agents');
   assert.equal(pkg.dependencies, undefined);
-  assert.deepEqual(pkg.peerDependencies, { '@mlc-ai/web-llm': '0.2.85', '@mediapipe/tasks-vision': '1.1.0', three: '0.186.1', mediabunny: '1.62.1', '@huggingface/transformers': '4.3.2', 'onnxruntime-web': '1.31.1' });
+  assert.deepEqual(pkg.peerDependencies, { '@mlc-ai/web-llm': '0.2.85', '@mediapipe/tasks-vision': '1.1.0', three: '0.186.1', mediabunny: '1.62.1', '@huggingface/transformers': '4.3.2', 'onnxruntime-web': '1.31.1', '@sparkjsdev/spark': '2.4.0' });
   for (const name of Object.keys(pkg.peerDependencies)) assert.equal(pkg.peerDependenciesMeta[name]?.optional, true);
   for (const [name, target] of Object.entries(pkg.exports)) {
     const paths = typeof target === 'string' ? [target] : Object.values(target);

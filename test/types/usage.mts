@@ -169,3 +169,11 @@ export function splatStill(file: ArrayBuffer, canvas: HTMLCanvasElement, yaw: nu
   void SPLAT_VIEWS.back;
   return ms + preview.shown;
 }
+
+export async function liveSplat(stage: Scene3DController, file: ArrayBuffer): Promise<number> {
+  const result = await stage.importSplat(file, 'garden.ply', { budget: 150_000 });
+  stage.splatUp(result.up === '-y' ? 'z' : '-y');
+  // @ts-expect-error up must be a named axis
+  stage.splatUp('x');
+  return result.shown;
+}

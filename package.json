@@ -300,7 +300,8 @@
     "three": "0.186.1",
     "mediabunny": "1.62.1",
     "@huggingface/transformers": "4.3.2",
-    "onnxruntime-web": "1.31.1"
+    "onnxruntime-web": "1.31.1",
+    "@sparkjsdev/spark": "2.4.0"
   },
   "peerDependenciesMeta": {
     "@mlc-ai/web-llm": {
@@ -319,6 +320,9 @@
       "optional": true
     },
     "onnxruntime-web": {
+      "optional": true
+    },
+    "@sparkjsdev/spark": {
       "optional": true
     }
   },

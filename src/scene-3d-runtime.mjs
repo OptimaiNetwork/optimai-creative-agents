@@ -1,4 +1,5 @@
 import { clean3DModelName, validateAgentGLB, validateScene3DSettings } from './scene-3d.mjs';
+import { prepareSplatPreview, writeSplatFile } from './splat.mjs';
 
 /** Optional Three.js peer modules load only after the host opens a 3D workspace. */
 export async function loadScene3DRuntime() {
@@ -10,6 +11,15 @@ export async function loadScene3DRuntime() {
         return { THREE, OrbitControls: controls.OrbitControls, GLTFLoader: loader.GLTFLoader, RoomEnvironment: environment.RoomEnvironment };
     } catch (cause) { throw new Error('Install the optional three@0.186.1 peer, or provide a reviewed Three.js runtime.', { cause }); }
 }
+/** The optional Spark peer (Gaussian splats on the GPU) loads only when a host imports a splat. */
+export async function loadSplatRuntime() {
+    try {
+        const spark = await import('@sparkjsdev/spark');
+        return { SparkRenderer: spark.SparkRenderer, SplatMesh: spark.SplatMesh };
+    } catch (cause) { throw new Error('Install the optional @sparkjsdev/spark@2.4.0 peer for live splats, or draw a still with drawSplatPreview.', { cause }); }
+}
+/** Turn about x that brings each capture convention's up axis to +Y (trainer captures are -Y up). */
+export const SPLAT_UP_TURNS = Object.freeze({ y: 0, '-y': Math.PI, z: -Math.PI / 2, '-z': Math.PI / 2 });
 /** Create a browser stage with the optional peer or host-supplied runtime. No provider calls. */
 export async function createScene3DStage(container, initial, { runtime, onError = () => {}, signal, motion } = {}) {
     initial = validateScene3DSettings(initial);
@@ -148,6 +158,20 @@ export function createScene3DStageWithRuntime(container, initial, onError = () =
         scene.add(grid);
         let object = proceduralDemo(initial.demo, THREE);
         scene.add(object);
+        // Splat subjects: a group around a SplatMesh, framed from the trimmed splat bounds (Spark meshes have no geometry box, and floaters would skew one).
+        const splats = new WeakMap();
+        let sparkRenderer = null, dirtyFrame = 0;
+        function measure(target) {
+            const splat = splats.get(target);
+            if (!splat)
+                return new THREE.Box3().setFromObject(target);
+            target.updateMatrixWorld(true);
+            return new THREE.Box3(new THREE.Vector3(...splat.preview.bounds.min), new THREE.Vector3(...splat.preview.bounds.max)).applyMatrix4(splat.mesh.matrixWorld);
+        }
+        function release(target) { splats.get(target)?.mesh.dispose(); disposeAgent3DObjects([target]); }
+        // Spark sorts splats off the main thread and asks for one more frame when a sort lands.
+        const requestRender = () => { if (!disposed && !dirtyFrame)
+            dirtyFrame = requestAnimationFrame(() => { dirtyFrame = 0; render(); }); };
         let settings = { ...initial }, disposed = false, importEpoch = 0, frame = 0, lastTime = 0, visible = !document.hidden, intersecting = true, lost = false, animating = false;
         let cameraPreset = 'isometric';
         const originalMaterials = new Map(), overrideMaterials = new Set();
@@ -156,7 +180,8 @@ export function createScene3DStageWithRuntime(container, initial, onError = () =
         const render = () => { if (!disposed && !lost && visible && intersecting)
             renderer.render(scene, camera); };
         function cancelFrame() { if (frame)
-            cancelAnimationFrame(frame); frame = 0; lastTime = 0; }
+            cancelAnimationFrame(frame); if (dirtyFrame)
+            cancelAnimationFrame(dirtyFrame); frame = 0; dirtyFrame = 0; lastTime = 0; }
         function animate(time) {
             frame = 0;
             if (disposed || lost || !visible || !intersecting || !settings.rotating || reduced.matches)
@@ -222,7 +247,7 @@ export function createScene3DStageWithRuntime(container, initial, onError = () =
         }
         function placeCamera(preset) {
             cameraPreset = preset;
-            const sphere = new THREE.Box3().setFromObject(object).getBoundingSphere(new THREE.Sphere()), radius = Math.max(sphere.radius, .3), aspect = Math.max(camera.aspect, .25);
+            const sphere = measure(object).getBoundingSphere(new THREE.Sphere()), radius = Math.max(sphere.radius, .3), aspect = Math.max(camera.aspect, .25);
             const distance = radius / Math.sin(Math.atan(Math.tan(THREE.MathUtils.degToRad(camera.fov / 2)) * Math.min(aspect, 1))) * 1.18;
             const direction = new THREE.Vector3(...{ isometric: [1.1, .65, 1.4], front: [0, .12, 1], side: [1, .12, 0], top: [0, 1, .001] }[preset]).normalize();
             camera.position.copy(sphere.center).addScaledVector(direction, distance);
@@ -238,17 +263,17 @@ export function createScene3DStageWithRuntime(container, initial, onError = () =
             render();
         }
         function replace(next) {
-            const box = new THREE.Box3().setFromObject(next), size = box.getSize(new THREE.Vector3()), longest = Math.max(size.x, size.y, size.z);
+            const box = measure(next), size = box.getSize(new THREE.Vector3()), longest = Math.max(size.x, size.y, size.z);
             if (!Number.isFinite(longest) || longest < 1e-6) {
-                disposeAgent3DObjects([next]);
+                release(next);
                 throw new Error('This model has no usable visible geometry. Your previous scene is unchanged.');
             }
             restoreMaterials();
             scene.remove(object);
-            disposeAgent3DObjects([object]);
+            release(object);
             object = next;
             object.scale.multiplyScalar(3 / longest);
-            const resized = new THREE.Box3().setFromObject(object), center = resized.getCenter(new THREE.Vector3());
+            const resized = measure(object), center = resized.getCenter(new THREE.Vector3());
             object.position.x -= center.x;
             object.position.z -= center.z;
             object.position.y -= resized.min.y;
@@ -297,6 +322,52 @@ export function createScene3DStageWithRuntime(container, initial, onError = () =
                     urls.forEach(url => URL.revokeObjectURL(url));
                 }
             },
+            async importSplat(source, filename, { budget, up, spark } = {}) {
+                if (disposed)
+                    throw new Error('This 3D workspace is closed.');
+                // Validate and budget on the CPU first; Spark only ever parses the compact .splat this package writes.
+                const preview = source?.splats && source?.bounds ? source : prepareSplatPreview(source, budget === undefined ? {} : { budget });
+                const turn = up ?? (preview.shade === 'points' ? 'y' : '-y'), epoch = ++importEpoch;
+                if (!Object.hasOwn(SPLAT_UP_TURNS, turn))
+                    throw new Error('Choose up as y, -y, z or -z.');
+                const peer = spark ?? runtime?.Spark ?? await loadSplatRuntime();
+                if (disposed || epoch !== importEpoch)
+                    throw new Error('This splat import was cancelled.');
+                if (typeof peer?.SparkRenderer !== 'function' || typeof peer?.SplatMesh !== 'function')
+                    throw new Error('Pass the Spark runtime as { SparkRenderer, SplatMesh }.');
+                if (!sparkRenderer) {
+                    sparkRenderer = new peer.SparkRenderer({ renderer, onDirty: requestRender });
+                    scene.add(sparkRenderer);
+                }
+                const mesh = new peer.SplatMesh({ fileBytes: new Uint8Array(writeSplatFile(preview.splats)), fileType: 'splat', fileName: 'preview.splat' });
+                try { await mesh.initialized; }
+                catch (cause) { mesh.dispose(); throw new Error('This splat could not be prepared for the GPU. Your previous scene is unchanged.', { cause }); }
+                if (disposed || epoch !== importEpoch) {
+                    mesh.dispose();
+                    throw new Error('This splat import was cancelled.');
+                }
+                const group = new THREE.Group();
+                group.name = clean3DModelName(String(filename ?? '').replace(/\.(ply|splat)$/i, ''));
+                mesh.rotation.x = SPLAT_UP_TURNS[turn];
+                group.add(mesh);
+                splats.set(group, { mesh, preview, up: turn });
+                replace(group);
+                return { name: group.name, count: preview.count, shown: preview.shown, format: preview.format, shade: preview.shade, up: turn };
+            },
+            splatUp(up) {
+                const splat = splats.get(object);
+                if (disposed || !splat)
+                    throw new Error('Import a splat before choosing which way is up.');
+                if (!Object.hasOwn(SPLAT_UP_TURNS, up))
+                    throw new Error('Choose up as y, -y, z or -z.');
+                splat.up = up;
+                splat.mesh.rotation.x = SPLAT_UP_TURNS[up];
+                const box = (object.scale.setScalar(1), object.position.set(0, 0, 0), measure(object)), size = box.getSize(new THREE.Vector3());
+                object.scale.setScalar(3 / Math.max(size.x, size.y, size.z));
+                const resized = measure(object), center = resized.getCenter(new THREE.Vector3());
+                object.position.set(-center.x, -resized.min.y, -center.z);
+                placeCamera(cameraPreset);
+            },
             png() {
                 if (disposed || lost)
                     return Promise.reject(new Error('The 3D preview is unavailable. Reopen this workspace and try again.'));
@@ -309,7 +380,10 @@ export function createScene3DStageWithRuntime(container, initial, onError = () =
                 else
                     reject(new Error('This browser could not export the scene.')); }, 'image/png'));
             },
-            configuration() { return { version: 1, kind: 'optimai-3d-scene', model: object.name, settings: { ...settings }, camera: { position: camera.position.toArray(), target: controls.target.toArray(), fov: camera.fov }, note: 'Imported model geometry is not included. Keep the original GLB alongside this scene recipe.' }; },
+            configuration() {
+                const splat = splats.get(object);
+                return { version: 1, kind: 'optimai-3d-scene', model: object.name, settings: { ...settings }, camera: { position: camera.position.toArray(), target: controls.target.toArray(), fov: camera.fov }, ...(splat ? { splat: { splats: splat.preview.count, shown: splat.preview.shown, format: splat.preview.format, up: splat.up } } : {}), note: splat ? 'Splat data is not included. Keep the original .ply or .splat alongside this scene recipe.' : 'Imported model geometry is not included. Keep the original GLB alongside this scene recipe.' };
+            },
             dispose() {
                 if (disposed)
                     return;
@@ -327,6 +401,12 @@ export function createScene3DStageWithRuntime(container, initial, onError = () =
                 controls.stopListenToKeyEvents();
                 controls.dispose();
                 restoreMaterials();
+                scene.remove(object);
+                release(object);
+                if (sparkRenderer) {
+                    scene.remove(sparkRenderer);
+                    sparkRenderer.dispose();
+                }
                 disposeAgent3DObjects([scene]);
                 environment.dispose();
                 key.shadow.map?.dispose();

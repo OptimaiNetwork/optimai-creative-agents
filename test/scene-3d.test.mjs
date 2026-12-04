@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import * as input from '../src/scene-3d.mjs';
 import * as publicRuntime from '../src/scene-3d-runtime.mjs';
 import { createMotionPreference } from '../src/accessibility.mjs';
+import { prepareSplatPreview, writeSplatFile } from '../src/splat.mjs';
 let THREE; test.before(async () => { try { THREE = await import('three'); } catch { /* Optional peer is not needed by core validation tests. */ } });
 function glb(document, binary = new Uint8Array(new Float32Array([0, 0, 0, 1, 0, 0, 0, 1, 0]).buffer)) {
   const json = new TextEncoder().encode(JSON.stringify(document)), jsonSize = Math.ceil(json.length / 4) * 4, binSize = Math.ceil(binary.length / 4) * 4;
@@ -169,5 +170,78 @@ test('public async stage supports an injected peer runtime and abort disposes th
   try {
     const abort = new AbortController();
     const controller = await publicRuntime.createScene3DStage(h.container, input.defaultAgent3DSettings('model-turntable'), { runtime: h.engine, signal: abort.signal }); abort.abort(); await assert.rejects(controller.png(), /unavailable/); assert.equal(h.frames.size, 0);
+  } finally { h.restore(); }
+});
+
+/** Fake Spark 2.4 classes with the surface the stage uses; they record what Spark would have parsed. */
+function fakeSpark({ fails = false } = {}) {
+  const made = { renderers: [], meshes: [] }, gate = [];
+  class SparkRenderer extends THREE.Mesh { constructor(options) { super(); this.options = options; made.renderers.push(this); } dispose() { this.disposed = true; } }
+  class SplatMesh extends THREE.Object3D {
+    constructor(options) { super(); this.options = options; made.meshes.push(this); this.initialized = new Promise((resolve, reject) => gate.push(() => fails ? reject(new Error('wasm')) : resolve(this))); }
+    dispose() { this.disposed = (this.disposed ?? 0) + 1; }
+  }
+  return { spark: { SparkRenderer, SplatMesh }, made, open: () => gate.splice(0).forEach(run => run()) };
+}
+/** A compact .splat: a tall column of splats, then one far stray the budget drops. */
+function column() {
+  const rows = [[0, 0, 0], [0, -1, 0], [0, -2, 0], [0, -3, 0], [.5, -1.5, 0], [-.5, -1.5, 0], [0, -1.5, .5], [0, -1.5, -.5], [400, 400, 400]];
+  const s = { count: rows.length, positions: new Float32Array(rows.flat()), scales: new Float32Array(rows.length * 3).fill(.05), rotations: new Float32Array(rows.length * 4), colors: new Uint8Array(rows.length * 4).fill(200), format: 'splat', shade: 'gaussian', harmonics: 0 };
+  for (let i = 0; i < rows.length; i++) s.rotations[i * 4] = 1;
+  return writeSplatFile(s);
+}
+const settle = () => new Promise(resolve => setImmediate(resolve));
+test('a splat goes live on Spark: validated, budgeted, upright, framed from its preview bounds, and redrawn when a sort lands', async context => {
+  if (!THREE) { context.skip('Install optional three@0.186.1 to run renderer regressions.'); return; }
+  const h = runtimeHarness(), f = fakeSpark();
+  try {
+    const controller = h.runtime.createAgent3DStage(h.container, input.defaultAgent3DSettings('model-turntable'), () => {}), renderer = h.renderers[0];
+    await assert.rejects(controller.importSplat(new Uint8Array([1, 2, 3]), 'junk.ply', { spark: f.spark }), /splat|32 bytes|PLY/i); assert.equal(f.made.meshes.length, 0, 'bad bytes never reach Spark');
+    const importing = controller.importSplat(column(), 'Garden.splat', { spark: f.spark, budget: 6 }); await settle(); f.open();
+    const result = await importing;
+    assert.deepEqual(result, { name: 'Garden', count: 9, shown: 6, format: 'splat', shade: 'gaussian', up: '-y' });
+    const [spark] = f.made.renderers, [mesh] = f.made.meshes;
+    assert.equal(spark.options.renderer, renderer); assert.equal(spark.parent, renderer.scene, 'one SparkRenderer joins the scene');
+    assert.equal(mesh.options.fileType, 'splat'); assert.equal(mesh.options.fileBytes.byteLength, 6 * 32, 'Spark parses only the budgeted compact copy');
+    assert.equal(mesh.rotation.x, Math.PI, 'trainer captures are turned -Y up to +Y up');
+    const box = new THREE.Box3(new THREE.Vector3(-.5, -3, -.5), new THREE.Vector3(.5, 0, .5)).applyMatrix4(mesh.matrixWorld), size = box.getSize(new THREE.Vector3());
+    assert.ok(Math.abs(Math.max(size.x, size.y, size.z) - 3) < 1e-6 && Math.abs(box.min.y) < 1e-6, 'framed from the preview bounds: scaled to the stage and stood on the floor');
+    assert.ok(size.y > size.x, 'the column stands upright');
+    const config = controller.configuration(); assert.equal(config.model, 'Garden'); assert.deepEqual(config.splat, { splats: 9, shown: 6, format: 'splat', up: '-y' }); assert.match(config.note, /\.ply or \.splat/);
+    const before = renderer.renders; h.frames.clear(); spark.options.onDirty(); spark.options.onDirty(); assert.equal(h.frames.size, 1, 'sort updates coalesce into one frame'); h.tick(0); assert.equal(renderer.renders, before + 1);
+    controller.splatUp('z'); assert.equal(mesh.rotation.x, -Math.PI / 2); const sideways = new THREE.Box3(new THREE.Vector3(-.5, -3, -.5), new THREE.Vector3(.5, 0, .5)).applyMatrix4(mesh.matrixWorld).getSize(new THREE.Vector3()); assert.ok(sideways.z > sideways.y, 'a -Y column lies along the floor when +Z is called up');
+    assert.throws(() => controller.splatUp('x'), /up as/);
+    await controller.png();
+    controller.demo('product'); assert.equal(mesh.disposed, 1, 'leaving the splat frees it once'); assert.throws(() => controller.splatUp('y'), /Import a splat/); assert.equal(controller.configuration().splat, undefined);
+    controller.dispose(); assert.ok(spark.disposed); assert.equal(h.frames.size, 0);
+  } finally { h.restore(); }
+});
+test('a splat import that is overtaken, closed or rejected by Spark leaves the previous scene and frees the mesh', async context => {
+  if (!THREE) { context.skip('Install optional three@0.186.1 to run renderer regressions.'); return; }
+  const h = runtimeHarness();
+  try {
+    const f = fakeSpark(), controller = h.runtime.createAgent3DStage(h.container, input.defaultAgent3DSettings('model-turntable'), () => {});
+    const overtaken = controller.importSplat(column(), 'a.splat', { spark: f.spark }); await settle(); controller.demo('architecture'); f.open();
+    await assert.rejects(overtaken, /cancelled/); assert.equal(f.made.meshes[0].disposed, 1); assert.equal(controller.configuration().model, 'Courtyard pavilion');
+    const broken = fakeSpark({ fails: true }), failing = controller.importSplat(column(), 'b.splat', { spark: broken.spark }); await settle(); broken.open();
+    await assert.rejects(failing, /previous scene is unchanged/); assert.equal(broken.made.meshes[0].disposed, 1); assert.equal(controller.configuration().model, 'Courtyard pavilion');
+    await assert.rejects(controller.importSplat(column(), 'c.splat', { spark: {} }), /SparkRenderer, SplatMesh/);
+    await assert.rejects(controller.importSplat(column(), 'c.splat', { spark: f.spark, up: 'x' }), /up as/);
+    const late = controller.importSplat(column(), 'd.splat', { spark: f.spark }); await settle(); controller.dispose(); f.open(); await assert.rejects(late, /cancelled/); assert.equal(f.made.meshes.at(-1).disposed, 1);
+    await assert.rejects(controller.importSplat(column(), 'e.splat', { spark: f.spark }), /closed/);
+  } finally { h.restore(); }
+});
+test('a prepared preview is reused as-is, point clouds default to +Y up, and a missing Spark peer names the install', async context => {
+  if (!THREE) { context.skip('Install optional three@0.186.1 to run renderer regressions.'); return; }
+  const h = runtimeHarness();
+  try {
+    const f = fakeSpark(), controller = publicRuntime.createScene3DStageWithRuntime(h.container, input.defaultAgent3DSettings('model-turntable'), () => {}, { ...h.engine, Spark: f.spark });
+    const preview = prepareSplatPreview(column()); preview.shade = 'points';
+    const importing = controller.importSplat(preview, 'cloud'); await settle(); f.open(); const result = await importing;
+    assert.equal(result.up, 'y'); assert.equal(f.made.meshes[0].rotation.x, 0); assert.equal(f.made.meshes[0].options.fileBytes.byteLength, 9 * 32);
+    controller.dispose();
+    let installed = true; try { await import('@sparkjsdev/spark'); } catch { installed = false; }
+    if (installed) assert.equal(typeof (await publicRuntime.loadSplatRuntime()).SplatMesh, 'function');
+    else await assert.rejects(publicRuntime.loadSplatRuntime(), /optional @sparkjsdev\/spark@2\.4\.0 peer/);
   } finally { h.restore(); }
 });

@@ -645,6 +645,21 @@ drawSplatPreview(canvas, preview, { ...SPLAT_VIEWS.isometric, yaw: slider.valueA
 
 `prepareSplatPreview` returns the reduced `splats`, their `bounds`, the file's `count`, how many are `shown`, and its `format`, `shade` and `harmonics`. `drawSplatPreview` draws at the canvas's own size into any 2D canvas (an `OffscreenCanvas` works too) and returns the render counts plus `ms`. Shrink the canvas for a quick draft while a slider moves, then redraw at full size when it stops. `SPLAT_VIEWS` names the four turntable views (`isometric`, `front`, `side`, `top`) that match the 3D stage's camera buttons.
 
+#### Live splats on the GPU (optional Spark peer)
+
+The still above needs nothing. For a splat you can orbit at full frame rate, the 3D stage hands it to [Spark](https://sparkjs.dev/) (MIT, World Labs), an optional pinned peer: `npm install --save-exact @sparkjsdev/spark@2.4.0`. Spark 2.4 needs `three >=0.180.0`, which the pinned `three@0.186.1` meets. It has no install script and no dependencies, and its module (WASM inlined) is about 2.7 MB minified, roughly 1 MB gzipped, so load it only when a splat arrives.
+
+```js
+import { createScene3DStage } from '@optimai/creative-agents/scene-3d-runtime';
+const stage = await createScene3DStage(container, settings);
+const spark = await import('@sparkjsdev/spark');                 // or let importSplat load the peer itself
+const result = await stage.importSplat(bytes, file.name, { spark, budget: 150_000 });
+// → { name, count, shown, format, shade, up: '-y' }; orbit, camera(), zoom(), fit(), turntable and png() now draw the splat on the GPU
+stage.splatUp('z');                                              // which capture axis points up; the camera refits
+```
+
+`importSplat` validates and budgets the bytes with `prepareSplatPreview` first (pass a preview you already made to skip the second read), so Spark only ever parses the compact `.splat` this package wrote: never the raw file, never a URL. The subject is turned upright (`up` defaults to `-y` for trainer captures and `y` for point clouds), scaled to the stage and stood on the floor from the floater-trimmed bounds. A `SparkRenderer` joins the scene once and its sort updates are folded into a single redraw, so the on-demand stage stays idle when nothing moves. Splats keep the light they were captured in, so lighting presets and material overrides do not apply. A newer import, a demo or `dispose()` cancels a pending import and frees its mesh, and a Spark failure leaves the previous subject in place. When the peer is missing, `importSplat` throws an install message. Catch it and keep the `drawSplatPreview` still as the fallback. A host that bundles Spark can pass it once as `Spark` in the runtime given to `createScene3DStageWithRuntime`. `configuration()` records the splat's `count`, `shown`, `format` and `up`; the splat data itself stays with the creator.
+
 ## Camera effects and face-driven avatars
 
 `camera-runtime`, `camera-renderer`, `camera-tracking` and `camera-worker` are reusable public modules. They do not import Studio services. The host owns camera permission, selected media decoding, its render loop, snapshot/recording UI and any subsequent handoff. Basic clean/neon/prism/duotone/film canvas effects and the original avatar demo do not require a face-model download. Halo anchoring and face-driven avatar controls use a local Face Landmarker worker.
