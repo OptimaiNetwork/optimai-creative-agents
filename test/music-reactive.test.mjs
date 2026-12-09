@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { MUSIC_REACTIVE_LIMITS, MUSIC_REACTIVE_LOOKS, createMusicReactiveRenderer, extractMusicReactiveFeatures, smoothMusicReactiveFeatures, renderMusicReactiveFrame } from '../src/music-reactive.mjs';
 import { createOfflineAnalyser } from '../src/offline-analyser.mjs';
-import { createBeatTracker } from '../src/beat-tracker.mjs';
+import { createAnalyserPump, createBeatTracker } from '../src/beat-tracker.mjs';
 
 const silent = () => ({ energy: 0, bass: 0, treble: 0, bands: Array(48).fill(0) });
 const full = () => ({ energy: 1, bass: 1, treble: 1, bands: Array(48).fill(1) });
@@ -177,17 +177,32 @@ test('a decoded song renders frame by frame exactly as the live preview pipeline
   const song = { sampleRate: rate, channels: [channel, channel] }, look = { width: 640, height: 360, look: 'spectrum', intensity: .8, title: 'Offline', artist: 'Test' };
   const renderer = createMusicReactiveRenderer(song, { fps: 30, ...look });
   assert.deepEqual([renderer.duration, renderer.fps, renderer.frames, renderer.sampleRate], [6, 30, 180, rate]);
-  // The live loop: analyser bytes → features → beat pulse → smoothing → frame, one step per video frame.
-  const analyser = createOfflineAnalyser(song, { smoothingTimeConstant: 0 }), bytes = new Uint8Array(1024), analysis = { sampleRate: rate, fftSize: 2048 }, beats = createBeatTracker(analysis);
+  // The live loop: the beat pump samples every 60 Hz animation frame; every other one draws a video frame
+  // (analyser bytes → features → beat pulse → smoothing → frame).
+  const analyser = createOfflineAnalyser(song, { smoothingTimeConstant: 0 }), bytes = new Uint8Array(1024), analysis = { sampleRate: rate, fftSize: 2048 };
+  const pump = createAnalyserPump(analyser, createBeatTracker(analysis), { bytes });
   let previous = null; const expected = contextHarness(), actual = contextHarness(), pulses = [];
-  for (let index = 0; index < renderer.frames; index++) {
-    const time = index / 30; analyser.getByteFrequencyData(bytes, time);
-    const target = extractMusicReactiveFeatures(bytes, analysis), pulse = beats.push(bytes, time * 1000).pulse; pulses.push(pulse);
+  for (let tick = 0; tick < renderer.frames * 2; tick++) {
+    pump.sample(tick / 60 * 1000);
+    if (tick % 2) continue;
+    const index = tick / 2, time = index / 30;
+    const target = extractMusicReactiveFeatures(bytes, analysis), pulse = pump.take().pulse; pulses.push(pulse);
     previous = smoothMusicReactiveFeatures(previous, target, previous ? 1000 / 30 : 0);
     renderMusicReactiveFrame(expected.ctx, { ...look, time, ...previous, pulse });
     renderer.draw(actual.ctx, index);
   }
   assert.deepEqual(actual.trace, expected.trace, 'every drawing command matches the live pipeline');
+  // beatHz equal to the frame rate is the earlier one-step-per-frame loop.
+  const oneStep = createOfflineAnalyser(song, { smoothingTimeConstant: 0 }), legacy = createBeatTracker(analysis), slow = createMusicReactiveRenderer(song, { fps: 30, beatHz: 30, ...look });
+  previous = null; const legacyTrace = contextHarness(), slowTrace = contextHarness();
+  for (let index = 0; index < 60; index++) {
+    const time = index / 30; oneStep.getByteFrequencyData(bytes, time);
+    const target = extractMusicReactiveFeatures(bytes, analysis), pulse = legacy.push(bytes, time * 1000).pulse;
+    previous = smoothMusicReactiveFeatures(previous, target, previous ? 1000 / 30 : 0);
+    renderMusicReactiveFrame(legacyTrace.ctx, { ...look, time, ...previous, pulse });
+    slow.draw(slowTrace.ctx, index);
+  }
+  assert.deepEqual(slowTrace.trace, legacyTrace.trace, 'beatHz: 30 keeps one beat sample per 30 fps frame');
   assert.ok(pulses.some(value => value > .5), 'the bass bursts drive the beat pulse');
   const again = contextHarness(), twice = contextHarness(), first = contextHarness();
   renderer.draw(again.ctx, 179); renderer.draw(twice.ctx, 179); renderer.draw(first.ctx, 0);
@@ -198,7 +213,7 @@ test('a decoded song renders frame by frame exactly as the live preview pipeline
   createMusicReactiveRenderer(song, { ...look, reducedMotion: true }).draw(calm.ctx, 30);
   renderMusicReactiveFrame(still.ctx, { ...look, time: 0, ...silent(), reducedMotion: true });
   assert.deepEqual(calm.trace, still.trace, 'reduced motion exports the calm cover frame');
-  for (const options of [{ fps: 0 }, { fps: 121 }, { fps: '30' }, { fftSize: 1000 }]) assert.throws(() => createMusicReactiveRenderer(song, options), RangeError);
+  for (const options of [{ fps: 0 }, { fps: 121 }, { fps: '30' }, { fftSize: 1000 }, { beatHz: 0 }, { beatHz: 241 }, { beatHz: '60' }]) assert.throws(() => createMusicReactiveRenderer(song, options), RangeError);
   assert.throws(() => renderer.draw(actual.ctx, -1), RangeError);
   assert.throws(() => renderer.draw(actual.ctx, 1.5), RangeError);
   assert.throws(() => createMusicReactiveRenderer({ sampleRate: rate }), TypeError);

@@ -20,7 +20,7 @@
  */
 export const BEAT_TRACKER_DEFAULTS = Object.freeze({ minBpm: 70, maxBpm: 180, sensitivity: 1.5, minConfidence: 0.4, maxFlashesPerSecond: 3, pulseMs: 180 });
 export const BEAT_TRACKER_LIMITS = Object.freeze({ bands: 24, maxFrequencyBins: 16384, thresholdMs: 1000, historyMs: 8000, maxOnsets: 64, minOnsetGapMs: 100 });
-const FLUX_FLOOR = 0.012, PLL_GAIN = 0.3, PERIOD_GAIN = 0.05, TEMPO_BLEND = 0.25;
+const FLUX_FLOOR = 0.012, OCTAVE_FASTER = 0.15, OCTAVE_SLOWER = 0.5, PLL_GAIN = 0.3, PERIOD_GAIN = 0.05, TEMPO_BLEND = 0.25;
 const clamp = (value, low, high) => Math.max(low, Math.min(high, value));
 const number = (value, fallback, low, high) => typeof value === 'number' && Number.isFinite(value) ? clamp(value, low, high) : fallback;
 
@@ -94,12 +94,25 @@ export function estimateTempo(onsetTimes, options = {}) {
   const doubled = peakNear(best + perOctave - 4, best + perOctave + 4);
   if (doubled >= 0 && bins[doubled] >= 0.6 * bins[best]) best = doubled;
   const left = bins[best - 1] ?? bins[best], right = bins[best + 1] ?? bins[best], curve = left - 2 * bins[best] + right;
-  const bpm = clamp(bpmAt(best + (curve < 0 ? 0.5 * (left - right) / curve : 0)), minBpm, maxBpm), periodMs = 60000 / bpm;
+  let bpm = clamp(bpmAt(best + (curve < 0 ? 0.5 * (left - right) / curve : 0)), minBpm, maxBpm);
   const resultant = period => {
     let x = 0, y = 0, total = 0;
     times.forEach((t, i) => { const a = 2 * Math.PI * t / period; x += weights[i] * Math.cos(a); y += weights[i] * Math.sin(a); total += weights[i]; });
     return total ? Math.hypot(x, y) / total : 0;
   };
+  // Octave check. Onsets read at a coarse frame rate jitter by a frame, which smears
+  // one-beat intervals and lets the cleaner two-beat votes win at half time; a few faint
+  // off-beats can tip a slow song the other way. On a grid of period 2p, |first harmonic|
+  // / |second harmonic| = |on − off| / (on + off), the onset weight on its beats against
+  // its half-beats. Half-beats about as strong as the beats (≤ 0.15) mean the faster
+  // tempo; half-beats well under half as strong (≥ 0.5) mean the slower one. The new
+  // tempo comes from the current estimate × 2 or ÷ 2, not from the smeared histogram.
+  if (options.octaveCheck !== false) {
+    const balance = periodMs => { const fast = resultant(periodMs); return fast > 0.5 ? resultant(2 * periodMs) / fast : NaN; };
+    if (bpm * 2 <= maxBpm * 1.01 && balance(30000 / bpm) <= OCTAVE_FASTER) bpm = Math.min(maxBpm, bpm * 2);
+    else if (bpm / 2 >= minBpm * 0.99 && balance(60000 / bpm) >= OCTAVE_SLOWER) bpm = Math.max(minBpm, bpm / 2);
+  }
+  const periodMs = 60000 / bpm;
   // Random onsets reach a resultant near 1/√n by chance (more after picking the best period), so rescale from 1.5/√n.
   const chance = 1.5 / Math.sqrt(times.length), fit = Math.max(resultant(periodMs), resultant(periodMs / 2));
   return { bpm, periodMs, confidence: clamp((fit - chance) / (1 - chance), 0, 1) };
@@ -211,4 +224,57 @@ export function createBeatTracker(options = {}) {
     set reducedMotion(value) { reducedMotion = value === true; },
     get bpm() { return periodMs ? 60000 / periodMs : 0; },
   };
+}
+
+/**
+ * Feeds a tracker from an analyser on every animation frame, whatever the draw rate.
+ * At 30 fps an onset can be read up to 33 ms late, a tenth of a beat at 180 BPM;
+ * sampling at the display rate (usually 60 Hz) halves that and keeps fast songs at
+ * full tempo, while the host still draws (and exports) at its own frame rate.
+ *
+ * `sample(timeMs)` reads the analyser into `bytes` (an offline analyser gets the time
+ * in seconds as its second argument) and pushes one frame; a repeated time is skipped.
+ * `take()` returns the latest frame with `onset`, `beat` and `flash` true when any
+ * frame since the previous take had them, plus `samples`, `onsets` and `beats` counts,
+ * so a slower draw loop never misses a beat. It is null before the first sample.
+ * `start(getTimeMs)` runs its own requestAnimationFrame loop (skipping non-finite
+ * times, such as a paused song) and returns `stop`.
+ */
+export function createAnalyserPump(analyser, tracker, options = {}) {
+  if (typeof analyser?.getByteFrequencyData !== 'function') throw new TypeError('Pass an AnalyserNode (or an offline analyser).');
+  if (typeof tracker?.push !== 'function') throw new TypeError('Pass a beat tracker from createBeatTracker.');
+  const size = options.bytes?.length ?? analyser.frequencyBinCount ?? (analyser.fftSize ?? 2048) / 2;
+  if (!Number.isInteger(size) || size < 1 || size > BEAT_TRACKER_LIMITS.maxFrequencyBins) throw new RangeError('Frequency buffer must hold 1 to 16,384 bins.');
+  const bytes = options.bytes ?? new Uint8Array(size);
+  if (Object.prototype.toString.call(bytes) !== '[object Uint8Array]') throw new TypeError('bytes must be a Uint8Array.');
+  let latest = null, lastTime = NaN, pending;
+  const clear = () => { pending = { samples: 0, onsets: 0, beats: 0, flash: false }; };
+  clear();
+  const pump = {
+    bytes,
+    sample(timeMs) {
+      if (!Number.isFinite(timeMs)) throw new RangeError('Pass the playback time in milliseconds.');
+      if (timeMs === lastTime) return latest;
+      analyser.getByteFrequencyData(bytes, timeMs / 1000);
+      latest = tracker.push(bytes, timeMs); lastTime = timeMs;
+      pending.samples++; if (latest.onset) pending.onsets++; if (latest.beat) pending.beats++; if (latest.flash) pending.flash = true;
+      return latest;
+    },
+    take() {
+      if (!latest) return null;
+      const { samples, onsets, beats, flash } = pending; clear();
+      return { ...latest, onset: onsets > 0, beat: beats > 0, flash, samples, onsets, beats };
+    },
+    start(getTimeMs, { requestFrame = globalThis.requestAnimationFrame?.bind(globalThis), cancelFrame = globalThis.cancelAnimationFrame?.bind(globalThis) } = {}) {
+      if (typeof getTimeMs !== 'function') throw new TypeError('Pass a function that returns the playback time in ms.');
+      if (typeof requestFrame !== 'function') throw new TypeError('No requestAnimationFrame here; call sample(timeMs) yourself.');
+      let id = 0, running = true;
+      const tick = () => { if (!running) return; const time = getTimeMs(); if (Number.isFinite(time)) pump.sample(time); if (running) id = requestFrame(tick); };
+      id = requestFrame(tick);
+      return () => { running = false; cancelFrame?.(id); };
+    },
+    reset() { tracker.reset?.(); latest = null; lastTime = NaN; clear(); },
+    get latest() { return latest; },
+  };
+  return pump;
 }

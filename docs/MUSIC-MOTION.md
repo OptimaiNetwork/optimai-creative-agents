@@ -38,7 +38,7 @@ The host owns the audio graph, file selection, playback, canvas, recording and d
 `beat-tracker` reads the same analyser bytes and finds onsets, tempo and beats on the device. It has no dependencies, no timers and no model, and it runs in Node for tests.
 
 1. **Onsets.** Spectral flux on 24 logarithmic bands (30 Hz–11 kHz) counts how much each band rose since the last frame. An onset is a rising crossing of an adaptive threshold: `0.012 + sensitivity × median(flux over the last second)`.
-2. **Tempo.** Every pair of recent onsets (eight seconds, at most 64) votes for the tempo of its interval and of its halves, thirds and quarters. This is the autocorrelation of the onset train on a log-tempo axis. A mild prior around 120 BPM breaks ties, and a doubled tempo that the onsets support almost as well wins, so off-beat hi-hats do not halve the count. Confidence measures how tightly the onsets sit on the chosen grid, above what chance would give.
+2. **Tempo.** Every pair of recent onsets (eight seconds, at most 64) votes for the tempo of its interval and of its halves, thirds and quarters. This is the autocorrelation of the onset train on a log-tempo axis. A mild prior around 120 BPM breaks ties, and a doubled tempo that the onsets support almost as well wins, so off-beat hi-hats do not halve the count. An **octave check** then weighs the onsets that land on the beats against those on the half-beats: half-beats about as strong as the beats move the tempo up an octave (within `maxBpm`), and half-beats well under half as strong move it down (within `minBpm`). Fast songs read at frame-rate jitter keep their full tempo, and a few faint off-beats no longer double a slow song. `estimateTempo(times, { octaveCheck: false })` skips it. Confidence measures how tightly the onsets sit on the chosen grid, above what chance would give.
 3. **Beat clock.** A second-order phase-locked loop predicts each beat from the tempo and pulls its phase and period toward onsets that land near a prediction. It keeps time through a fill and drops the lock after four seconds without onsets.
 
 ```js
@@ -54,7 +54,29 @@ renderMusicReactiveFrame(ctx, { ...frameOptions, ...features, pulse: beat.pulse 
 // beat.onset, beat.bpm, beat.confidence, beat.locked, beat.beat, beat.phase (0 → 1)
 ```
 
-Pass the **playback** time, not the wall clock, so beats follow pauses and seeks. A backwards step or a jump of more than a second resets the tracker. On tracked synthetic material, predicted beats land within about one frame of the true beat: under 25 ms at 60 fps and under 45 ms at 30 fps. At 30 fps, tempos above about 160 BPM can lock to half time. That is still on the beat, and the flash cap would thin those pulses anyway.
+Pass the **playback** time, not the wall clock, so beats follow pauses and seeks. A backwards step or a jump of more than a second resets the tracker. On tracked synthetic material, predicted beats land within about one frame of the true beat: under 25 ms at 60 fps and under 45 ms at 30 fps. Synthetic songs from 70 to 180 BPM lock at full tempo at both rates. Audible eighth-note hi-hats over a slow kick can still read as the eighth-note tempo: that is the faster of two fair readings, and the pulse stays on the beat.
+
+#### Sample every animation frame, draw at your own rate
+
+A preview that draws at 30 fps should still feed the tracker on every animation frame (usually 60 Hz): onsets are timed twice as finely, and a beat that falls on an undrawn frame still reaches the next drawn one. `createAnalyserPump(analyser, tracker)` does both:
+
+```js
+import { createAnalyserPump, createBeatTracker } from '@optimai/creative-agents/beat-tracker';
+
+const pump = createAnalyserPump(analyser, createBeatTracker({ sampleRate: audioContext.sampleRate, fftSize: analyser.fftSize }));
+let lastDraw = 0;
+requestAnimationFrame(function tick(now) {
+  if (!audio.paused) pump.sample(audio.currentTime * 1000);       // every frame
+  if (now - lastDraw >= 1000 / 30) {                              // 30 fps draw
+    const beat = pump.take();                                     // beat/onset/flash since the last draw
+    renderMusicReactiveFrame(ctx, { ...frameOptions, ...extractMusicReactiveFeatures(pump.bytes, analysis), pulse: beat?.pulse ?? 0 });
+    lastDraw = now;
+  }
+  requestAnimationFrame(tick);
+});
+```
+
+`sample(timeMs)` reads the analyser into `pump.bytes` and pushes one frame; a repeated time (a paused or coarse media clock) is skipped. `take()` returns the latest frame with `onset`, `beat` and `flash` set when any frame since the previous take had them, plus `samples`, `onsets` and `beats` counts; it is `null` before the first sample. `pump.start(() => audio.paused ? NaN : audio.currentTime * 1000)` runs the loop for you and returns `stop`. An offline analyser works too, since it gets the time in seconds. `createMusicReactiveRenderer` samples beats the same way between exported frames (`beatHz`, default 60), so a 30 fps export matches the 60 Hz preview; `beatHz: 30` restores one sample per frame.
 
 **Photosensitivity.** `pulse` is a 0–1 envelope that starts only on a *flash-limited* beat. `createFlashLimiter()` allows at most three flashes in any one second, evenly spaced, as [WCAG 2.3.1](https://www.w3.org/WAI/WCAG22/Understanding/three-flashes-or-below-threshold) requires, and the cap cannot be raised. Sound Canvas uses the pulse to swell geometry only. It never changes colour or brightness. With reduced motion, the tracker still reports tempo and beats, but `flash` is always false and `pulse` is 0. The renderer also ignores `pulse` when `reducedMotion` is set. The limiter is shared: `accessibility` exports the same `createFlashLimiter`, plus `measureFlashes` and `frameLuminance` to check a rendered visualizer, `reducedMotionSettings('music-reactive', settings)` for the calm variant and `describeAgentOutput('music-reactive', settings, { media: 'video' })` for its alt text. See [reduced motion and alt text](./host-integration.md#respect-reduced-motion-and-describe-every-export).
 

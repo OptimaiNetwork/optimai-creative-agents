@@ -15,7 +15,7 @@ import { describeProgress, progressSteps, type ProgressEvent } from '@optimai/cr
 import { createRunRecord, verifyRunRecord, type RunRecord } from '@optimai/creative-agents/run-record';
 import { mcpRecipeManifest, mcpToolDefinitions, type McpToolDefinition } from '@optimai/creative-agents/mcp-tools';
 import { createFlashLimiter, prefersReducedMotion } from '@optimai/creative-agents/accessibility';
-import { createBeatTracker } from '@optimai/creative-agents/beat-tracker';
+import { createAnalyserPump, createBeatTracker, estimateTempo } from '@optimai/creative-agents/beat-tracker';
 import type { Scene3DController } from '@optimai/creative-agents/scene-3d-runtime';
 import { createOfflineAnalyser } from '@optimai/creative-agents/offline-analyser';
 import { exportCanvasVideo, probeVideoExport } from '@optimai/creative-agents/video-export';
@@ -89,6 +89,9 @@ record.hash = 'tampered';
 export const calm: boolean = prefersReducedMotion();
 export const limiter: ReturnType<typeof createFlashLimiter> = createFlashLimiter();
 export const tracker: ReturnType<typeof createBeatTracker> = createBeatTracker();
+export const pump = createAnalyserPump({ frequencyBinCount: 1024, getByteFrequencyData(out: Uint8Array) { out.fill(0); } }, tracker);
+export const pumped: number = (pump.take()?.beats ?? 0) + (pump.sample(16)?.bpm ?? 0) + estimateTempo([0, 350, 700, 1050], { octaveCheck: false }).bpm;
+export const stopPump: () => void = pump.start(() => 0, { requestFrame: () => 1 });
 export type Stage = Scene3DController;
 // Frame-by-frame export: the offline analyser feeds a renderer, the probe picks the path.
 const song = createOfflineAnalyser({ sampleRate: 48000, channels: [new Float32Array(48000)] }, { smoothingTimeConstant: 0 });

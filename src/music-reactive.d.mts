@@ -33,6 +33,8 @@ export type MusicReactiveRendererOptions = Partial<Omit<MusicReactiveFrame, 'tim
   fftSize?: number;
   /** Flash-limited beat pulse, as in playback. Default true. */
   beatSync?: boolean;
+  /** How often the beat tracker samples between frames, 1–240 Hz. Default 60, like a preview that pumps every animation frame. */
+  beatHz?: number;
 };
 export type MusicReactiveRenderer = Readonly<{
   /** Song length in seconds. */ duration: number; fps: number; sampleRate: number;

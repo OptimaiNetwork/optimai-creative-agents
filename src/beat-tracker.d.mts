@@ -21,8 +21,8 @@ export declare function logBandSpectrum(frequencyBytes: Uint8Array, options?: { 
 /** Half-wave rectified mean rise per band, 0–1. */
 export declare function spectralFlux(previous: ArrayLike<number>, current: ArrayLike<number>): number;
 export type TempoEstimate = { bpm: number; periodMs: number; confidence: number };
-/** Tempo from onset times in ms (inter-onset autocorrelation); bpm is 0 below four onsets. */
-export declare function estimateTempo(onsetTimesMs: readonly number[], options?: { minBpm?: number; maxBpm?: number; weights?: readonly number[] }): TempoEstimate;
+/** Tempo from onset times in ms (inter-onset autocorrelation); bpm is 0 below four onsets. `octaveCheck: false` skips doubling to the faster tempo when the half-beats carry as much weight as the beats. */
+export declare function estimateTempo(onsetTimesMs: readonly number[], options?: { minBpm?: number; maxBpm?: number; weights?: readonly number[]; octaveCheck?: boolean }): TempoEstimate;
 export type FlashLimiter = { allow(timeMs: number): boolean; reset(): void; readonly minGapMs: number };
 /** WCAG 2.3.1: at most `maxFlashesPerSecond` (≤ 3) evenly spaced flashes per second. */
 export declare function createFlashLimiter(options?: { maxFlashesPerSecond?: number }): FlashLimiter;
@@ -41,3 +41,20 @@ export type BeatFrame = {
 };
 export type BeatTracker = { push(frequencyBytes: Uint8Array, timeMs: number): BeatFrame; reset(): void; reducedMotion: boolean; readonly bpm: number };
 export declare function createBeatTracker(options?: BeatTrackerOptions): BeatTracker;
+/** Anything with `getByteFrequencyData`: an AnalyserNode, or an offline analyser (it gets the time in seconds). */
+export type FrequencySource = { getByteFrequencyData(out: Uint8Array, seconds?: number): unknown; frequencyBinCount?: number; fftSize?: number };
+/** The latest frame, with onset/beat/flash true if any frame since the previous take had them. */
+export type PumpedBeatFrame = BeatFrame & { samples: number; onsets: number; beats: number };
+export type AnalyserPump = {
+  readonly bytes: Uint8Array;
+  /** Read the analyser and push one frame; a repeated time returns the latest frame unchanged. */
+  sample(timeMs: number): BeatFrame | null;
+  /** Everything since the previous take, for a draw loop slower than the sample loop; null before the first sample. */
+  take(): PumpedBeatFrame | null;
+  /** Sample on every animation frame; non-finite times (a paused song) are skipped. Returns stop. */
+  start(getTimeMs: () => number, frames?: { requestFrame?(callback: (time: number) => void): number; cancelFrame?(id: number): void }): () => void;
+  reset(): void;
+  readonly latest: BeatFrame | null;
+};
+/** Samples a tracker at the display rate (usually 60 Hz) so fast songs keep full tempo while the host draws at 30 fps. */
+export declare function createAnalyserPump(analyser: FrequencySource, tracker: BeatTracker, options?: { bytes?: Uint8Array }): AnalyserPump;
