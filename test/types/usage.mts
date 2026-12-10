@@ -12,7 +12,7 @@ import { getAgentFormSchema, listFormFields, plainFormSchema, type FormControl }
 import { contrastRatio, mixColors, pickLegibleColor, toOklch } from '@optimai/creative-agents/color';
 import { getToolOutputSize, runLocalTool, validateLocalImageFile } from '@optimai/creative-agents/browser-runtime';
 import { describeProgress, progressSteps, type ProgressEvent } from '@optimai/creative-agents/progress';
-import { createRunRecord, verifyRunRecord, type RunRecord } from '@optimai/creative-agents/run-record';
+import { createRunRecord, decodeRecipeLink, encodeRecipeLink, verifyRunRecord, type RecipeLink, type RunRecord } from '@optimai/creative-agents/run-record';
 import { mcpRecipeManifest, mcpToolDefinitions, type McpToolDefinition } from '@optimai/creative-agents/mcp-tools';
 import { createFlashLimiter, prefersReducedMotion } from '@optimai/creative-agents/accessibility';
 import { createAnalyserPump, createBeatTracker, estimateTempo } from '@optimai/creative-agents/beat-tracker';
@@ -180,3 +180,7 @@ export async function liveSplat(stage: Scene3DController, file: ArrayBuffer): Pr
   stage.splatUp('x');
   return result.shown;
 }
+
+const remixToken: Promise<string> = encodeRecipeLink({ templateId: 'glitch-cut', values: { amount: 60 }, hash: null }, { includeText: false });
+const remixLink: Promise<RecipeLink> = decodeRecipeLink('r1j.e30');
+void remixToken; void remixLink;

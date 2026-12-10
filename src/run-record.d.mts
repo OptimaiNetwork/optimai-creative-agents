@@ -51,3 +51,12 @@ export type RunHistory<A = unknown> = {
 };
 /** `limit` 1–100 (default 12). With `settleMs`, a run made within that time of the previous one replaces it. */
 export function createRunHistory<A = unknown>(options?: { limit?: number; settleMs?: number; now?: () => number }): RunHistory<A>;
+export declare const REMIX_LINK_VERSION: 1;
+export declare const REMIX_LINK_LIMITS: Readonly<{ chars: 2048; json: 8192 }>;
+type Values = Record<string, string | number>;
+/** A URL-safe token of at most 2048 characters. Never pictures; free text only with `includeText`. Also takes a manifest. */
+export function encodeRecipeLink(recipe: { templateId: string; values?: Values; hash?: string | null } | { recipe: { templateId: string; values?: Values } }, options?: { includeText?: boolean; hash?: string | null; compress?: boolean }): Promise<string>;
+/** `values` passed recipe validation; `dropped` names the settings that didn't. */
+export type RecipeLink = Readonly<{ version: 1; templateId: string; values: Readonly<Values>; hash: string | null; dropped: readonly string[] }>;
+/** Read a remix link, a URL holding `?recipe=`, or the bare token. */
+export function decodeRecipeLink(text: string): Promise<RecipeLink>;

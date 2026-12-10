@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createHash } from 'node:crypto';
-import { canonicalJson, createRunHistory, createRunRecord, digestInputs, hashText, parseRunRecord, runRecipeValues, RUN_RECORD_LIMITS, verifyRunRecord } from '../src/run-record.mjs';
+import { canonicalJson, createRunHistory, createRunRecord, decodeRecipeLink, digestInputs, encodeRecipeLink, hashText, parseRunRecord, REMIX_LINK_LIMITS, runRecipeValues, RUN_RECORD_LIMITS, verifyRunRecord } from '../src/run-record.mjs';
 import { CANVAS_LAB_AGENTS, canvasLabRecipeSettings, canvasLabRecipeValues, canvasLabSettings } from '../src/canvas-lab.mjs';
 import { validateRecipeValues } from '../src/index.mjs';
 
@@ -128,4 +128,60 @@ test('run history is newest first, de-duplicated, settles slider drags and relea
   assert.deepEqual(history.clear().map(entry => entry.attachment), ['f', 'e', 'a']); assert.equal(history.size, 0);
   assert.throws(() => history.add({ hash: 'x' }), TypeError);
   for (const options of [{ limit: 0 }, { limit: 101 }, { settleMs: -1 }]) assert.throws(() => createRunHistory(options), RangeError);
+});
+
+// Remix links: a token whose payload is plain JSON we can forge, to test the decoder's checks directly.
+const plainLink = data => `r1j.${Buffer.from(JSON.stringify(data)).toString('base64url')}`;
+const remix = { templateId: 'glitch-cut', values: canvasLabRecipeValues('glitch-cut', base.settings).values };
+
+test('remix links round-trip settings and the run hash, are URL-safe, short and deterministic', async () => {
+  const record = createRunRecord({ ...base, settings: canvasLabRecipeSettings('glitch-cut', remix.values) });
+  const token = await encodeRecipeLink({ ...remix, hash: record.hash });
+  assert.match(token, /^r1[zj]\.[A-Za-z0-9_-]+$/); assert.ok(token.length <= REMIX_LINK_LIMITS.chars);
+  assert.equal(encodeURIComponent(token), token, 'nothing to escape in a URL');
+  assert.equal(await encodeRecipeLink({ ...remix, hash: record.hash }), token, 'same recipe, same link');
+  const link = await decodeRecipeLink(token);
+  assert.deepEqual({ ...link, values: { ...link.values }, dropped: [...link.dropped] }, { version: 1, templateId: 'glitch-cut', values: remix.values, hash: record.hash, dropped: [] });
+  assert.ok(Object.isFrozen(link) && Object.isFrozen(link.values));
+  // Reopening those values gives the same engine settings, so the same images make the same run.
+  assert.equal(createRunRecord({ ...base, settings: canvasLabRecipeSettings('glitch-cut', link.values) }).hash, record.hash);
+  for (const wrapped of [`https://example.test/agents?recipe=${token}`, `  /agents?tab=templates&recipe=${encodeURIComponent(token)}#x `, `see #recipe=${token}`]) assert.equal((await decodeRecipeLink(wrapped)).hash, record.hash);
+  // A manifest works as input, and without CompressionStream (or with compress: false) the plain form still opens.
+  const plainToken = await encodeRecipeLink({ recipe: remix }, { compress: false });
+  assert.match(plainToken, /^r1j\./); assert.deepEqual({ ...(await decodeRecipeLink(plainToken)).values }, remix.values);
+  const long = { templateId: 'select-and-replace', values: { region: 'the sky above the old harbour and the boats', replacement: 'a violet aurora with soft green ribbons over the harbour and the boats' } };
+  assert.match(await encodeRecipeLink(long, { includeText: true }), /^r1z\./, 'repetitive text deflates');
+});
+
+test('remix links leave free text and pictures out unless asked, and cap their size', async () => {
+  const poster = { templateId: 'poster-lab', values: { title: 'Private launch name', color: '#ff3366', format: 'square cover' } };
+  const quiet = await decodeRecipeLink(await encodeRecipeLink(poster));
+  assert.deepEqual({ ...quiet.values }, { color: '#ff3366', format: 'square cover' });
+  const loud = await decodeRecipeLink(await encodeRecipeLink(poster, { includeText: true }));
+  assert.equal(loud.values.title, 'Private launch name');
+  // Invalid values never get encoded; an oversized recipe is refused instead of truncated.
+  await assert.rejects(encodeRecipeLink({ templateId: 'poster-lab', values: { format: 'billboard' } }), TypeError);
+  await assert.rejects(encodeRecipeLink({ templateId: 'nope-agent', values: {} }), /reviewed catalog/);
+  await assert.rejects(encodeRecipeLink({ ...remix, hash: 'xyz' }), /run record hash/);
+  let state = 7; const noise = Array.from({ length: 2000 }, () => String.fromCharCode(48 + ((state = (Math.imul(state, 1103515245) + 12345) >>> 0) >>> 16) % 75)).join('');
+  await assert.rejects(encodeRecipeLink({ templateId: 'select-and-replace', values: { replacement: noise } }, { includeText: true }), RangeError);
+});
+
+test('opening a remix link applies only values that pass recipe validation', async () => {
+  const link = await decodeRecipeLink(plainLink({ t: 'glitch-cut', v: { amount: 70, effect: 'not-a-choice', script: '<b>', seed: -3 }, h: 'NOTAHASH', extra: { anything: true } }));
+  assert.deepEqual({ ...link.values }, { amount: 70 }); assert.deepEqual([...link.dropped], ['effect', 'script', 'seed', 'hash']); assert.equal(link.hash, null);
+  assert.deepEqual(validateRecipeValues(link.templateId, link.values), []);
+  assert.deepEqual([...(await decodeRecipeLink(plainLink({ t: 'glitch-cut', v: [1, 2] }))).dropped], ['values']);
+  await assert.rejects(decodeRecipeLink(plainLink({ t: 'unknown-agent', v: {} })), /does not have/);
+  await assert.rejects(decodeRecipeLink(plainLink([1])), /damaged/);
+  await assert.rejects(decodeRecipeLink('r1j.%%%'), /not a remix link/);
+  await assert.rejects(decodeRecipeLink('r1j.e30x'), /damaged/);
+  await assert.rejects(decodeRecipeLink('r1z.AAAA'), /damaged/);
+  await assert.rejects(decodeRecipeLink('https://example.test/agents'), /not a remix link/);
+  await assert.rejects(decodeRecipeLink('r2j.e30'), /newer version/);
+  await assert.rejects(decodeRecipeLink(42), TypeError);
+  // A small link that inflates past the recipe limit stops early instead of filling memory.
+  const bomb = Buffer.from(await new Response(new Blob([JSON.stringify({ t: 'glitch-cut', v: {}, pad: ' '.repeat(200_000) })]).stream().pipeThrough(new CompressionStream('deflate-raw'))).arrayBuffer());
+  const token = `r1z.${bomb.toString('base64url')}`; assert.ok(token.length < REMIX_LINK_LIMITS.chars);
+  await assert.rejects(decodeRecipeLink(token), RangeError);
 });

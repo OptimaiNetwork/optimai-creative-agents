@@ -178,3 +178,102 @@ export function createRunHistory({ limit = 12, settleMs = 0, now = () => Date.no
     clear() { const removed = entries.map(view); entries = []; return removed; },
   };
 }
+
+/*
+ * Remix links: a recipe's settings as a short, URL-safe string, so a creator can share a look without a file.
+ * `r1z.<base64url>` is deflate-raw (the built-in CompressionStream) and `r1j.<base64url>` is plain UTF-8 JSON;
+ * the shorter one wins, and both decode everywhere DecompressionStream exists. Pictures never travel; free-text
+ * settings (titles, subjects, materials) travel only with `includeText: true`. The run-record hash rides along
+ * so the opened result can say whether it is the very same run.
+ */
+export const REMIX_LINK_VERSION = 1;
+export const REMIX_LINK_LIMITS = Object.freeze({ chars: 2048, json: 8192 });
+const HEX_KEYS = ['background', 'color'];
+const LINK = /^r(\d{1,3})([zj])\.([A-Za-z0-9_-]+)$/;
+const HASH = /^[a-f0-9]{16}$/;
+// Settings a person writes (title, subject, material…); hex colours and choices are not free text.
+const isFreeTextField = field => field?.type === 'textarea' || (field?.type === 'text' && !HEX_KEYS.includes(field.id));
+const base64url = bytes => { let binary = ''; for (let i = 0; i < bytes.length; i += 0x8000) binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000)); return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, ''); };
+const unbase64url = text => { const binary = atob(text.replace(/-/g, '+').replace(/_/g, '/')); return Uint8Array.from(binary, char => char.charCodeAt(0)); };
+// Pipe bytes through a (de)compression stream, stopping as soon as the output passes `limit`.
+async function pipe(bytes, stream, limit) {
+  const reader = new Blob([bytes]).stream().pipeThrough(stream).getReader(), chunks = [];
+  let size = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    size += value.length;
+    if (size > limit) { await reader.cancel().catch(() => {}); throw new RangeError('This remix link holds more than a recipe can.'); }
+    chunks.push(value);
+  }
+  const out = new Uint8Array(size); let at = 0;
+  for (const chunk of chunks) { out.set(chunk, at); at += chunk.length; }
+  return out;
+}
+const recipeOf = input => plain(input?.recipe) ? input.recipe : input;
+
+/**
+ * Encode `{ templateId, values, hash? }` (or a manifest) as a remix link token. Values must pass the template's
+ * recipe validation; free-text values are left out unless `includeText` is true. Throws a RangeError above 2048 characters.
+ */
+export async function encodeRecipeLink(input, { includeText = false, hash = input?.hash ?? null, compress = true } = {}) {
+  const recipe = recipeOf(input);
+  const template = getAgentTemplate(recipe?.templateId);
+  if (!template) throw new Error('Choose a reviewed catalog template.');
+  const values = recipe.values ?? {};
+  if (!plain(values)) throw new TypeError('values must be a plain object.');
+  const errors = validateRecipeValues(template.id, values);
+  if (errors.length) throw new TypeError(errors.join('\n'));
+  if (hash !== null && (typeof hash !== 'string' || !HASH.test(hash))) throw new TypeError('hash must be a run record hash.');
+  const kept = Object.fromEntries(Object.entries(values).filter(([key, value]) => value !== undefined && (includeText || !isFreeTextField(template.fields.find(field => field.id === key)))));
+  const json = encoder.encode(canonicalJson(hash ? { t: template.id, v: kept, h: hash } : { t: template.id, v: kept }));
+  let token = `r${REMIX_LINK_VERSION}j.${base64url(json)}`;
+  if (compress && typeof CompressionStream === 'function') {
+    try { const packed = `r${REMIX_LINK_VERSION}z.${base64url(await pipe(json, new CompressionStream('deflate-raw'), REMIX_LINK_LIMITS.json))}`; if (packed.length < token.length) token = packed; }
+    catch { /* This engine can't deflate raw; plain base64url still opens everywhere. */ }
+  }
+  if (token.length > REMIX_LINK_LIMITS.chars) throw new RangeError(`This recipe needs more than ${REMIX_LINK_LIMITS.chars} characters. Leave long text out or share a manifest.`);
+  return token;
+}
+
+/** Find the token in a pasted link, a `?recipe=` query or the bare token. */
+const tokenOf = text => {
+  const trimmed = text.trim();
+  const query = /[?&#]recipe=([^&#\s]+)/.exec(trimmed)?.[1];
+  try { return query ? decodeURIComponent(query) : trimmed; } catch { return trimmed; }
+};
+
+/**
+ * Read a remix link, a URL holding `?recipe=` or the bare token. Every value passes the template's recipe
+ * validation; unknown or invalid settings are dropped and named in `dropped`, never applied.
+ */
+export async function decodeRecipeLink(text) {
+  if (typeof text !== 'string' || text.length > REMIX_LINK_LIMITS.chars * 4) throw new TypeError('A remix link is a short string.');
+  const match = LINK.exec(tokenOf(text));
+  if (!match || match[3].length > REMIX_LINK_LIMITS.chars) throw new TypeError('This is not a remix link.');
+  if (Number(match[1]) !== REMIX_LINK_VERSION) throw new RangeError(Number(match[1]) > REMIX_LINK_VERSION ? 'This remix link was made by a newer version. Update to open it.' : 'This remix link version is not supported.');
+  let data;
+  try {
+    let bytes = unbase64url(match[3]);
+    if (match[2] === 'z') {
+      if (typeof DecompressionStream !== 'function') throw new Error('This browser cannot open compressed remix links.');
+      bytes = await pipe(bytes, new DecompressionStream('deflate-raw'), REMIX_LINK_LIMITS.json);
+    } else if (bytes.length > REMIX_LINK_LIMITS.json) throw new RangeError('This remix link holds more than a recipe can.');
+    data = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes));
+  } catch (error) {
+    if (error instanceof RangeError || /browser cannot/.test(error?.message)) throw error;
+    throw new TypeError('This remix link is damaged. Ask for a fresh copy.');
+  }
+  if (!plain(data)) throw new TypeError('This remix link is damaged. Ask for a fresh copy.');
+  const template = typeof data.t === 'string' && SLUG.test(data.t) ? getAgentTemplate(data.t) : null;
+  if (!template) throw new Error('This remix link names an agent this version does not have.');
+  const values = {}, dropped = [];
+  for (const [key, value] of Object.entries(plain(data.v) ? data.v : {})) {
+    if (template.fields.some(field => field.id === key) && !validateRecipeValues(template.id, { [key]: value }).length) values[key] = value;
+    else dropped.push(key);
+  }
+  if (data.v !== undefined && !plain(data.v)) dropped.push('values');
+  const hash = typeof data.h === 'string' && HASH.test(data.h) ? data.h : null;
+  if (data.h !== undefined && !hash) dropped.push('hash');
+  return Object.freeze({ version: REMIX_LINK_VERSION, templateId: template.id, values: Object.freeze(values), hash, dropped: Object.freeze(dropped.slice(0, 32)) });
+}
