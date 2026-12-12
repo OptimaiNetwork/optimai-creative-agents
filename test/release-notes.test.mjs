@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { AGENT_CATALOG } from '../src/index.mjs';
 import {
   RELEASE_FILES, buildLlmsTxt, changelogAnchor, checkDate, cutChangelog, declarationNames, localDate, nextVersion,
-  parseReleaseArgs, planRelease, readLlmsInputs, releaseHighlights, splitChangelog, suggestBump,
+  parseReleaseArgs, planRelease, readLlmsInputs, releaseHighlights, releaseSection, releaseThemes, splitChangelog, stripReleaseSummaries, suggestBump,
 } from '../scripts/release-notes.mjs';
 
 const root = new URL('../', import.meta.url);
@@ -115,4 +115,27 @@ test('the CLI checks llms.txt and dry-runs a release without writing', async () 
   assert.equal(bad.status, 1);
   assert.match(bad.stderr, /Unknown option --publish/);
   assert.deepEqual(await Promise.all(RELEASE_FILES.map(read)), before, 'No release file changed.');
+});
+
+test('themed notes give themed highlights, and flat notes keep the flat list', () => {
+  const themed = '### Added\n\n#### On the GPU\n\n- **Grade on the GPU.** Text.\n- **`@x/gpu`.** Module.\n\n#### Writing\n\n- **Write in the browser.** Text.\n  - **Nested.** Not a lead.\n\n### Fixed\n\n- **Saving works again.** Text.\n- A plain fix.';
+  assert.deepEqual(releaseThemes(themed), [['On the GPU', ['Grade on the GPU', '`@x/gpu`']], ['Writing', ['Write in the browser']], ['Fixed', ['Saving works again']]]);
+  assert.equal(releaseThemes(splitChangelog(changelog).notes), null, 'No #### headings: no themes.');
+  const section = releaseSection({ version: '0.6.0', date: '2026-12-12', notes: themed, contract: '1.4', catalog: AGENT_CATALOG });
+  assert.match(section, /^- \*\*On the GPU:\*\* Grade on the GPU; `@x\/gpu`$/m);
+  assert.match(section, /^- \*\*Fixed:\*\* Saving works again$/m);
+  assert.match(section, /\(\.\.\/CHANGELOG\.md#060--2026-12-12\)/);
+  const flat = releaseSection({ version: '0.5.0', date: '2026-10-24', notes: splitChangelog(changelog).notes, contract: '1.2', catalog: AGENT_CATALOG });
+  assert.match(flat, /^- Readable titles\n- `@x\/color`$/m, 'The 0.5.0 layout is unchanged.');
+});
+
+test('llms-full.txt swaps release summaries for one changelog link and keeps the rest of the guide', async () => {
+  const guide = '# Share\n\n## Cut a release\n\nSteps.\n\n## SDK 0.6.0\n\n- New.\n\n## SDK 0.5.0\n\n- Old.\n\n## SDK 0.3.0 and Studio promotion\n\nPolicy.\n\n## SDK 0.2.0\n\nLast.';
+  const stripped = stripReleaseSummaries(guide);
+  assert.equal(stripped, '# Share\n\n## Cut a release\n\nSteps.\n\n## Release summaries\n\nWhat each release added, grouped by theme, is in the [changelog](../CHANGELOG.md).\n\n## SDK 0.3.0 and Studio promotion\n\nPolicy.\n\n');
+  assert.equal(stripReleaseSummaries('# Share\n\nNo releases.\n'), '# Share\n\nNo releases.\n');
+  const full = await read('llms-full.txt'), shipped = await read('docs/release-and-feature.md');
+  assert.ok(shipped.includes('## SDK 0.6.0') && !full.includes('#### SDK 0.6.0') && !full.includes('#### SDK 0.5.0'));
+  assert.equal(full.match(/^#### Release summaries$/gm)?.length, 1);
+  assert.ok(full.includes('#### Cut a release') && full.includes('#### SDK 0.3.0 and Studio promotion'), 'Guidance sections stay inlined.');
 });

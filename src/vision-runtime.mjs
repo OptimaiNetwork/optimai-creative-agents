@@ -1,11 +1,13 @@
 /** Reviewed browser vision orchestration. Images never leave the browser. */
 import { validateLocalImageFile } from './browser-runtime.mjs';
 
-export const VISION_LIMITS = Object.freeze({ inputBytes: 20 * 1024 * 1024, dimension: 4096, pixels: 16000000, analysisDimension: 1600, outputBytes: 20 * 1024 * 1024, modelBytes: 8 * 1024 * 1024, downloadTimeoutMs: 90000, inferenceTimeoutMs: 60000 });
+export const VISION_LIMITS = Object.freeze({ inputBytes: 20 * 1024 * 1024, dimension: 4096, pixels: 16000000, analysisDimension: 1600, outputBytes: 20 * 1024 * 1024, modelBytes: 8 * 1024 * 1024, selectDimension: 1024, downloadTimeoutMs: 90000, inferenceTimeoutMs: 60000 });
 export const VISION_MODELS = Object.freeze({
   'person-cutout': Object.freeze({ id: 'selfie-segmenter-v1', name: 'MediaPipe Selfie Segmenter', bytes: 249537, sha256: '191ac9529ae506ee0beefa6b2c945a172dab9d07d1e802a290a4e4038226658b', url: 'https://storage.googleapis.com/mediapipe-models/image_segmenter/selfie_segmenter/float16/1/selfie_segmenter.tflite', task: 'People only · portrait photos · transparent or solid background' }),
   'pose-reference': Object.freeze({ id: 'pose-landmarker-lite-v1', name: 'MediaPipe Pose Landmarker Lite', bytes: 5777746, sha256: '59929e1d1ee95287735ddd833b19cf4ac46d29bc7afddbbf6753c459690d574a', url: 'https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_lite/float16/1/pose_landmarker_lite.task', task: 'One person in a still image · 33 pose landmarks' }),
   'face-reference': Object.freeze({ id: 'face-landmarker-v1', name: 'MediaPipe Face Landmarker', bytes: 3758596, sha256: '64184e229b263107bc2b804c6625db1341ff2bb731874b0bcc2fe6544e0bc9ff', url: 'https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task', task: 'One visible face · 478 landmarks and raw blendshape coefficients' }),
+  // Tap to select, for a host's own editor (openObjectSelect). No catalog workspace uses it.
+  'object-select': Object.freeze({ id: 'magic-touch-v1', name: 'MediaPipe Interactive Segmenter (MagicTouch)', bytes: 6227884, sha256: 'e24338a717c1b7ad8d159666677ef400babb7f33b8ad60c4d96db4ecf694cd25', url: 'https://storage.googleapis.com/mediapipe-models/interactive_segmenter/magic_touch/float32/1/magic_touch.tflite', task: 'One tapped object in a photo · selection mask, not a cut-out' }),
 });
 const memory = new Map();
 const pendingDownloads = new Map();
@@ -170,6 +172,11 @@ export function getVisionAnalysisSize(width, height) {
 }
 export function normalizeVisionValues(operation, values = {}) {
   modelFor(operation);
+  if (operation === 'object-select') {
+    const { x, y } = values ?? {};
+    if (![x, y].every(n => typeof n === 'number' && n >= 0 && n <= 1)) throw new VisionError('invalid-options', 'Give the tapped point as x and y between 0 and 1.');
+    return { x, y };
+  }
   if (operation !== 'person-cutout') return {};
   const background = values.background ?? 'transparent';
   if (background !== 'transparent' && !(typeof background === 'string' && /^#[0-9a-f]{6}$/i.test(background))) throw new VisionError('invalid-options', 'Choose transparent or a six-digit background color.');
@@ -200,7 +207,9 @@ async function imageBitmap(file, signal) {
 }
 /** No model download here: inference uses verified cached weights and a local image only. */
 export async function runBrowserVision(operation, file, values = {}, { signal, onProgress, workerFactory, wasmBaseUrl } = {}) {
-  const model = modelFor(operation), normalized = normalizeVisionValues(operation, values);
+  const model = modelFor(operation);
+  if (operation === 'object-select') throw new VisionError('invalid-operation', 'Tap selection keeps one picture open for many taps: use openObjectSelect.');
+  const normalized = normalizeVisionValues(operation, values);
   aborted(signal);
   const wasmBase = safeWasmBase(wasmBaseUrl);
   if (typeof workerFactory !== 'function') throw new VisionError('invalid-runtime', 'Provide a reviewed, bundled vision worker.');
@@ -231,4 +240,81 @@ export async function runBrowserVision(operation, file, values = {}, { signal, o
       catch { finish(new VisionError('inference-failed', 'The browser could not transfer the image to its vision worker.')); }
     });
   } finally { bitmap?.close(); worker?.terminate(); }
+}
+
+const pixelSource = image => ['ImageBitmap', 'ImageData'].some(name => typeof globalThis[name] === 'function' && image instanceof globalThis[name]);
+/** An owned copy sized for tap selection. A caller's ImageBitmap or ImageData is never transferred or closed. */
+async function selectBitmap(image, signal) {
+  const owned = !pixelSource(image);
+  let source = owned ? await imageBitmap(image, signal) : image, copy;
+  try {
+    if (typeof createImageBitmap !== 'function' || typeof Worker === 'undefined' || typeof OffscreenCanvas === 'undefined') throw new VisionError('unsupported-browser', 'This utility needs a browser with image bitmaps, Web Workers and OffscreenCanvas.');
+    const originalSize = { width: source.width, height: source.height };
+    getVisionAnalysisSize(originalSize.width, originalSize.height);
+    const scale = Math.min(1, VISION_LIMITS.selectDimension / Math.max(originalSize.width, originalSize.height));
+    if (scale === 1 && owned) { copy = source; source = null; }
+    else copy = await createImageBitmap(source, { resizeWidth: Math.max(1, Math.round(originalSize.width * scale)), resizeHeight: Math.max(1, Math.round(originalSize.height * scale)), resizeQuality: 'high' });
+    aborted(signal);
+    return copy;
+  } catch (error) { copy?.close?.(); if (error instanceof VisionError || error?.name === 'AbortError') throw error; throw new VisionError('invalid-image', 'This image could not be prepared. Try another PNG, JPEG or WebP.'); } finally { if (owned) source?.close?.(); }
+}
+/** Tap to select: one picture and its model stay open in one worker, so every tap after the first only runs the model.
+ * No model download here. The selection is a confidence mask, never a cut-out. Call dispose() when the picture goes away.
+ */
+export async function openObjectSelect(image, { signal, onProgress, workerFactory, wasmBaseUrl } = {}) {
+  const operation = 'object-select', model = VISION_MODELS[operation];
+  aborted(signal);
+  const wasmBase = safeWasmBase(wasmBaseUrl);
+  if (typeof workerFactory !== 'function') throw new VisionError('invalid-runtime', 'Provide a reviewed, bundled vision worker.');
+  const modelBuffer = await readModel(model, signal);
+  if (!modelBuffer) throw new VisionError('model-missing', 'Download this vision model before running it.');
+  emit(onProgress, 'prepare', 'Opening your image locally.');
+  let bitmap = await selectBitmap(image, signal), worker = null, closed = false, sequence = 0;
+  const calls = new Map();
+  const dispose = () => {
+    if (closed) return; closed = true;
+    for (const call of [...calls.values()]) call.finish(new DOMException('Vision processing was cancelled.', 'AbortError'));
+    try { worker?.postMessage({ type: 'close' }); } catch { /* The worker is terminated next either way. */ }
+    if (worker) { worker.onmessage = null; worker.onerror = null; worker.terminate(); }
+    bitmap?.close?.(); bitmap = null;
+  };
+  const request = (message, transfer, expect, callSignal) => new Promise((resolve, reject) => {
+    if (closed) { reject(new VisionError('closed', 'This picture is no longer open for selection.')); return; }
+    const id = ++sequence, call = {};
+    call.finish = (error, data) => { if (!calls.delete(id)) return; clearTimeout(call.timer); callSignal?.removeEventListener('abort', call.cancel); error ? reject(error) : resolve(data); };
+    call.cancel = () => call.finish(new DOMException('Vision processing was cancelled.', 'AbortError'));
+    // A worker that stops answering cannot be trusted with the next tap either.
+    call.timer = setTimeout(() => { call.finish(new VisionError('timeout', 'Vision processing took too long. Try a smaller image.')); dispose(); }, VISION_LIMITS.inferenceTimeoutMs);
+    call.expect = expect; calls.set(id, call);
+    callSignal?.addEventListener('abort', call.cancel, { once: true });
+    if (callSignal?.aborted) { call.cancel(); return; }
+    try { worker.postMessage({ ...message, id }, transfer); } catch { call.finish(new VisionError('inference-failed', 'The browser could not reach its vision worker.')); }
+  });
+  try {
+    aborted(signal); worker = workerFactory();
+    worker.onerror = () => { for (const call of [...calls.values()]) call.finish(new VisionError('inference-failed', 'The browser vision worker could not start. Try a current Chrome, Edge or Safari browser.')); dispose(); };
+    worker.onmessage = ({ data }) => {
+      if (data?.type === 'progress') { emit(onProgress, data.phase, data.message); return; }
+      // A host worker whose runtime failed to load answers without an id: that fails everything waiting.
+      for (const call of data?.type === 'error' && data.id == null ? [...calls.values()] : [calls.get(data?.id)]) {
+        if (data.type === 'error') call?.finish(new VisionError(data.code || 'inference-failed', data.message || 'The vision model could not process this image.'));
+        else if (data.type === call?.expect) call.finish(null, data);
+      }
+    };
+    const size = VISION_LIMITS.selectDimension, whole = n => Number.isInteger(n) && n >= 1 && n <= size;
+    const opening = request({ type: 'open', operation, bitmap, modelBuffer, wasmBaseUrl: wasmBase }, [bitmap, modelBuffer], 'opened', signal);
+    if (calls.size) bitmap = null; // Posted: the worker owns and closes it now. (A refused post leaves it for dispose.)
+    const opened = await opening;
+    if (!whole(opened.width) || !whole(opened.height)) throw new VisionError('invalid-result', 'The vision model returned an invalid result.');
+    return {
+      dispose,
+      async select(point, { signal: tapSignal } = {}) {
+        const { x, y } = normalizeVisionValues(operation, point); aborted(tapSignal);
+        emit(onProgress, 'analyze', 'Outlining what you tapped.');
+        const { result } = await request({ type: 'select', x, y }, [], 'selected', tapSignal);
+        if (!(result?.alpha instanceof Uint8Array) || !whole(result.width) || !whole(result.height) || result.alpha.length !== result.width * result.height || !(result.coverage >= 0 && result.coverage <= 1)) throw new VisionError('invalid-result', 'The vision model returned an invalid result.');
+        return { width: result.width, height: result.height, alpha: result.alpha, coverage: result.coverage };
+      },
+    };
+  } catch (error) { dispose(); throw error; }
 }

@@ -21,7 +21,7 @@ Build image workspaces, design utilities, story treatments and creative workflow
 
 ## What works today
 
-Version `0.5.0` contains **40 agent templates**. They expose different kinds of capability; a production brief and an executed image processor have different outputs.
+Version `0.6.0` contains **40 agent templates**. They expose different kinds of capability; a production brief and an executed image processor have different outputs. New in this version: [what's new in 0.6](./docs/whats-new-0.6.md).
 
 | Capability | Agents | What you receive | Setup |
 | --- | ---: | --- | --- |
@@ -31,7 +31,7 @@ Version `0.5.0` contains **40 agent templates**. They expose different kinds of 
 | Interactive 3D, camera, music and frames | 6 | Real scene previews, live filters, tracked original avatars, music-reactive visuals and 2.5D frame sculptures | Optional Three.js; MediaPipe for face tracking |
 | Guided Studio workflows | 14 | Validated production direction for a separate host workflow | Your host's generation or editing integration |
 
-The ten canvas agents share eleven operations. Browser vision works on still images; Face Performance returns landmarks and blendshape coefficients. The six interactive agents execute the reusable 3D, camera, avatar, music-reactive and frame-sculpture engines. The 14 guided entries comprise 12 prompt workflows and two sketch workspaces. Guided workflows prepare direction rather than implementing video codecs, arbitrary-object editing, identity face swapping or a production service.
+The twelve canvas agents run twelve operations. Browser vision works on still images; Face Performance returns landmarks and blendshape coefficients. The six interactive agents execute the reusable 3D, camera, avatar, music-reactive and frame-sculpture engines. The 14 guided entries comprise 12 prompt workflows and two sketch workspaces. Guided workflows prepare direction rather than implementing video codecs, arbitrary-object editing, identity face swapping or a production service.
 
 ## Get started
 

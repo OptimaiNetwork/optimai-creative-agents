@@ -34,7 +34,7 @@ tracker.submit(unmirroredFrameCanvas, performance.now());
 tracker.dispose();
 ```
 
-`loadVisionModelBuffer` returns an owned copy. It reuses the same verified memory/Cache API weights as still-image vision agents. `downloadIfMissing: false` is strictly cache-only. Automatic setup should be visible, cancellable, cache-first and defer network on data-saving or slow connections. Camera permission must remain a separate user action. The face model is about 3.6 MB; the pinned local runtime/WASM is loaded separately during worker initialization.
+`loadVisionModelBuffer` returns an owned copy of the same verified memory/Cache API weights the still-image vision agents use; `downloadIfMissing: false` is strictly cache-only. Automatic setup should be visible, cancellable, cache-first and defer network on data-saving or slow connections. Camera permission must remain a separate user action. The face model is about 3.6 MB; the pinned local runtime/WASM is loaded separately during worker initialization.
 
 For 3D rendering, inject a host's pinned Three module:
 

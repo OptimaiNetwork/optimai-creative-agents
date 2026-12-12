@@ -41,3 +41,36 @@ test('the changelog has an Unreleased section and a section for the current vers
   assert.match(changelog, /^## Unreleased$/m);
   assert.match(changelog, new RegExp(`^## ${pkg.version.replaceAll('.', '\\.')} — \\d{4}-\\d{2}-\\d{2}$`, 'm'));
 });
+
+// Subpaths that shipped in 0.5.0; every later one is listed on a "What's new" page or announced in Unreleased.
+const SUBPATHS_0_5 = ['.', './browser-runtime', './canvas-lab', './agent-runtime', './browser-writing-runtime', './browser-writing-worker', './vision-runtime', './vision-processor', './schema', './legacy-tool-schema', './scene-3d', './scene-3d-runtime', './camera-runtime', './camera-tracking', './camera-renderer', './camera-worker', './model-setup', './music-reactive', './beat-tracker', './frame-sculpture', './landmark-filter', './smart-crop', './color', './verify'];
+
+test('every subpath added since 0.5 is on exactly one What’s new page, or announced under Unreleased', async () => {
+  const pkg = JSON.parse(await read('package.json'));
+  const { readdir } = await import('node:fs/promises');
+  const pages = (await readdir(new URL('docs/', root))).filter(name => /^whats-new-\d+\.\d+\.md$/.test(name)).sort();
+  assert.ok(pages.includes('whats-new-0.6.md'));
+  const listed = new Map();
+  for (const page of pages) {
+    const text = await read(`docs/${page}`), version = /^whats-new-(\d+\.\d+)\.md$/.exec(page)[1];
+    assert.match(text, new RegExp(`^# What's new in ${version.replace('.', '\\.')}$`, 'm'));
+    assert.match(await read('CHANGELOG.md'), new RegExp(`^## ${version.replace('.', '\\.')}\\.0 — `, 'm'), `${page} describes a cut release.`);
+    for (const [, name] of text.matchAll(/^- `@optimai\/creative-agents\/([\w-]+)`: \S/gm)) {
+      assert.ok(!listed.has(name), `./${name} is listed on ${listed.get(name)} and ${page}.`);
+      assert.ok(pkg.exports[`./${name}`], `${page} lists ./${name}, which package.json does not export.`);
+      assert.ok(!SUBPATHS_0_5.includes(`./${name}`), `./${name} already shipped in 0.5.0.`);
+      listed.set(name, page);
+    }
+  }
+  const unreleased = /^## Unreleased[ \t]*\n([\s\S]*?)^## /m.exec(await read('CHANGELOG.md'))[1];
+  for (const subpath of Object.keys(pkg.exports)) {
+    if (SUBPATHS_0_5.includes(subpath) || listed.has(subpath.slice(2))) continue;
+    assert.ok(unreleased.includes(`creative-agents/${subpath.slice(2)}\``), `${subpath} is new: announce it under Unreleased, then list it on the next What's new page.`);
+  }
+  const page = await read('docs/whats-new-0.6.md');
+  assert.equal([...listed.values()].filter(name => name === 'whats-new-0.6.md').length, 29, 'SDK 0.6.0 added 29 subpaths.');
+  const announced = (await Promise.all(pages.map(name => read(`docs/${name}`)))).join('\n') + unreleased;
+  for (const [peer, version] of Object.entries(pkg.peerDependencies)) if (!['@mlc-ai/web-llm', '@mediapipe/tasks-vision', 'three'].includes(peer)) assert.ok(announced.includes(`${peer}@${version}`), `${peer}@${version} is a peer added since 0.5: name it on a What's new page or under Unreleased.`);
+  assert.ok(page.includes('`onnxruntime-web@1.31.1`') && page.includes('`@sparkjsdev/spark@2.4.0`'));
+  for (const link of [(await read('README.md')), (await read('docs/release-and-feature.md'))]) assert.ok(link.includes('whats-new-0.6.md'));
+});

@@ -28,6 +28,58 @@ async function checkModel(operation, buffer) {
   const hash = Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', buffer)), n => n.toString(16).padStart(2, '0')).join('');
   if (hash !== model.sha256) throw new VisionError('invalid-model', 'The vision worker rejected an unverified model.');
 }
+function sameOriginBase(wasmBaseUrl) {
+  const base = new URL(wasmBaseUrl, globalThis.location?.origin);
+  if (base.origin !== globalThis.location?.origin || base.search || base.hash || base.username || base.password) throw new VisionError('invalid-runtime', 'The vision worker requires a same-origin WASM runtime.');
+  return base;
+}
+/** Tap to select with MagicTouch: the model and the drawn picture stay loaded until close(), so each tap only runs the model.
+ * MediaPipe 1.1.0 names the keypoint task InteractiveSegmenterLegacy; its InteractiveSegmenter needs a different model.
+ */
+async function openObjectSelectTask({ vision, bitmap, modelBuffer, wasmBaseUrl, onProgress }) {
+  let task, canvas;
+  const close = () => { try { task?.close?.(); } catch { /* Still release the canvas. */ } task = null; if (canvas) { canvas.width = 1; canvas.height = 1; canvas = null; } };
+  try {
+    if (!vision?.FilesetResolver || !vision.InteractiveSegmenterLegacy || typeof OffscreenCanvas === 'undefined') throw new VisionError('unsupported-browser', 'This browser does not support worker vision processing.');
+    await checkModel('object-select', modelBuffer);
+    const base = sameOriginBase(wasmBaseUrl);
+    getVisionAnalysisSize(bitmap.width, bitmap.height);
+    const scale = Math.min(1, VISION_LIMITS.selectDimension / Math.max(bitmap.width, bitmap.height));
+    const width = Math.max(1, Math.round(bitmap.width * scale)), height = Math.max(1, Math.round(bitmap.height * scale));
+    onProgress?.({ phase: 'initialize', message: 'Starting the local vision model.' });
+    if (!(await vision.FilesetResolver.isSimdSupported())) throw new VisionError('unsupported-browser', 'Vision utilities require WebAssembly SIMD. Update your browser and try again.');
+    const fileset = await vision.FilesetResolver.forVisionTasks(base.href, true);
+    task = await vision.InteractiveSegmenterLegacy.createFromOptions(fileset, { baseOptions: { modelAssetBuffer: new Uint8Array(modelBuffer), delegate: 'CPU' }, outputConfidenceMasks: true, outputCategoryMask: false });
+    canvas = new OffscreenCanvas(width, height);
+    const ctx = canvas.getContext('2d');
+    if (!ctx) throw new VisionError('unsupported-browser', 'The browser could not create an image processing canvas.');
+    ctx.drawImage(bitmap, 0, 0, width, height);
+    return {
+      width, height, close,
+      select(values) {
+        if (!task) throw new VisionError('closed', 'This picture is no longer open for selection.');
+        const { x, y } = normalizeVisionValues('object-select', values);
+        let inference;
+        try {
+          inference = task.segment(canvas, { keypoint: { x, y } });
+          // MagicTouch has one sigmoid output, the tapped thing; a model that lists background first keeps the subject last.
+          const mask = inference?.confidenceMasks?.at(-1);
+          if (!mask) throw new VisionError('invalid-result', 'The segmentation model did not return a selection.');
+          const confidence = mask.getAsFloat32Array(), w = mask.width, h = mask.height, limit = VISION_LIMITS.selectDimension;
+          if (!Number.isInteger(w) || !Number.isInteger(h) || w < 1 || h < 1 || w > limit || h > limit || confidence.length !== w * h) throw new VisionError('invalid-result', 'The segmentation mask has invalid dimensions.');
+          const alpha = new Uint8Array(confidence.length); let selected = 0;
+          for (let i = 0; i < alpha.length; i++) { const value = confidence[i]; if (value > 0) { alpha[i] = value >= 1 ? 255 : Math.round(value * 255); if (alpha[i] >= 128) selected++; } }
+          // The selection has to include the tap itself, give or take a finger's wobble.
+          const cx = Math.min(w - 1, Math.floor(x * w)), cy = Math.min(h - 1, Math.floor(y * h)), reach = Math.max(2, Math.round(Math.max(w, h) * 0.02));
+          let found = false;
+          for (let py = Math.max(0, cy - reach); py <= Math.min(h - 1, cy + reach) && !found; py++) for (let px = Math.max(0, cx - reach); px <= Math.min(w - 1, cx + reach); px++) if (alpha[py * w + px] >= 128) { found = true; break; }
+          if (!found) throw new VisionError('no-subject', 'Nothing clear was found at that point. Tap nearer the middle of the thing.');
+          return { width: w, height: h, alpha, coverage: Math.round(selected / alpha.length * 10000) / 10000 };
+        } finally { try { inference?.close?.(); } catch { /* The next tap must still run. */ } }
+      },
+    };
+  } catch (error) { close(); throw error; } finally { try { bitmap?.close?.(); } catch { /* The task is already built or released. */ } }
+}
 /** Executes one image in a dedicated worker; releases every task, mask and bitmap. */
 export async function executeVisionTask({ vision, operation, bitmap, modelBuffer, wasmBaseUrl, values = {}, onProgress }) {
   let task, inference, canvas, maskCanvas;
@@ -35,8 +87,8 @@ export async function executeVisionTask({ vision, operation, bitmap, modelBuffer
     if (!vision?.FilesetResolver || typeof OffscreenCanvas === 'undefined') throw new VisionError('unsupported-browser', 'This browser does not support worker vision processing.');
     const options = normalizeVisionValues(operation, values);
     await checkModel(operation, modelBuffer);
-    const base = new URL(wasmBaseUrl, globalThis.location?.origin);
-    if (base.origin !== globalThis.location?.origin || base.search || base.hash || base.username || base.password) throw new VisionError('invalid-runtime', 'The vision worker requires a same-origin WASM runtime.');
+    if (operation === 'object-select') throw new VisionError('invalid-operation', 'Tap selection runs through openObjectSelectTask.');
+    const base = sameOriginBase(wasmBaseUrl);
     const { width, height } = getVisionAnalysisSize(bitmap.width, bitmap.height);
     onProgress?.({ phase: 'initialize', message: 'Starting the local vision model.' });
     // The pinned module build requires SIMD. This is available in current major browsers.
@@ -114,12 +166,30 @@ export async function executeVisionTask({ vision, operation, bitmap, modelBuffer
     if (maskCanvas) { maskCanvas.width = 1; maskCanvas.height = 1; }
   }
 }
-/** Install on the host's reviewed bundled module worker. One request per worker. */
+/** Install on the host's reviewed bundled module worker. One `run` per worker, or one `open` followed by any number of `select` taps. */
 export function installVisionWorker(vision, scope = globalThis) {
-  let started = false;
+  let started = false, session = null;
+  const failed = (error, id, fallback) => scope.postMessage({ type: 'error', id, code: error instanceof VisionError ? error.code : 'inference-failed', message: error instanceof VisionError ? error.message : fallback });
   scope.onmessage = async ({ data }) => {
-    if (started || data?.type !== 'run') return;
+    if (data?.type === 'close') { session?.close(); session = null; return; }
+    if (data?.type === 'select') {
+      try {
+        if (!session) throw new VisionError('closed', 'This picture is no longer open for selection.');
+        const result = session.select(data);
+        scope.postMessage({ type: 'selected', id: data.id, result }, [result.alpha.buffer]);
+      } catch (error) { failed(error, data.id, 'The local vision model could not outline that. Try another spot.'); }
+      return;
+    }
+    if (started || (data?.type !== 'run' && data?.type !== 'open')) return;
     started = true;
+    if (data.type === 'open') {
+      try {
+        if (data.operation !== 'object-select') { data.bitmap?.close?.(); throw new VisionError('invalid-operation', 'Choose a supported browser vision utility.'); }
+        session = await openObjectSelectTask({ ...data, vision, onProgress: p => scope.postMessage({ type: 'progress', ...p }) });
+        scope.postMessage({ type: 'opened', id: data.id, width: session.width, height: session.height });
+      } catch (error) { failed(error, data.id, 'The local vision model could not open this picture.'); }
+      return;
+    }
     try {
       const result = await executeVisionTask({ ...data, vision, onProgress: p => scope.postMessage({ type: 'progress', ...p }) });
       scope.postMessage({ type: 'result', result });

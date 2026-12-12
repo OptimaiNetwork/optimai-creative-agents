@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { File } from 'node:buffer';
 import { VISION_MODELS, getVisionAnalysisSize, normalizeVisionValues } from '../src/vision-runtime.mjs';
-import { executeVisionTask, personMaskAlpha } from '../src/vision-processor.mjs';
+import { executeVisionTask, installVisionWorker, personMaskAlpha } from '../src/vision-processor.mjs';
 
 let instance = 0;
 const fresh = () => import(`../src/vision-runtime.mjs?test=${++instance}`);
@@ -17,8 +17,8 @@ const cache = bytes => ({ open: async () => ({ match: async () => bytes ? new Re
 const pngFile = () => new File([new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10])], 'portrait.png', { type: 'image/png' });
 
 test('reviewed models use fixed official version URLs, exact sizes and SHA256', () => {
-  assert.equal(Object.keys(VISION_MODELS).length, 3);
-  for (const m of Object.values(VISION_MODELS)) { assert.equal(new URL(m.url).origin, 'https://storage.googleapis.com'); assert.match(m.url, /\/float16\/1\//); assert.match(m.sha256, /^[a-f0-9]{64}$/); assert.ok(m.bytes > 200000 && m.bytes < 8000000); assert.ok(Object.isFrozen(m)); }
+  assert.equal(Object.keys(VISION_MODELS).length, 4);
+  for (const m of Object.values(VISION_MODELS)) { assert.equal(new URL(m.url).origin, 'https://storage.googleapis.com'); assert.match(m.url, /\/float(16|32)\/1\//); assert.match(m.sha256, /^[a-f0-9]{64}$/); assert.ok(m.bytes > 200000 && m.bytes < 8000000); assert.ok(Object.isFrozen(m)); }
 });
 test('vision analysis dimensions preserve aspect and reject unbounded pixels', () => {
   assert.deepEqual(getVisionAnalysisSize(4096, 2048), { width: 1600, height: 800 });
@@ -228,4 +228,134 @@ test('vision progress uses the canonical stages with byte counts, keeping the le
     assert.equal(result.width, 64);
     assert.deepEqual(events.map(event => [event.stage, event.phase]), [['prepare', 'prepare'], ['warmup', 'initialize'], ['analyze', 'analyze'], ['render', 'render']], 'the worker\'s initialize is the model warming up');
   } finally { restoreRun(); }
+});
+
+// Tap to select (MagicTouch): one picture stays open for many taps.
+test('tap selection is pinned to the official MagicTouch file and takes a point inside the picture', async () => {
+  const model = VISION_MODELS['object-select'];
+  assert.deepEqual([model.id, model.bytes, model.sha256], ['magic-touch-v1', 6227884, 'e24338a717c1b7ad8d159666677ef400babb7f33b8ad60c4d96db4ecf694cd25']);
+  assert.equal(model.url, 'https://storage.googleapis.com/mediapipe-models/interactive_segmenter/magic_touch/float32/1/magic_touch.tflite');
+  assert.deepEqual(normalizeVisionValues('object-select', { x: 0.25, y: 1, url: 'https://example.com' }), { x: 0.25, y: 1 });
+  for (const values of [undefined, {}, { x: 0.5 }, { x: -0.1, y: 0.5 }, { x: 0.5, y: 1.01 }, { x: '0.5', y: 0.5 }, { x: NaN, y: 0 }]) assert.throws(() => normalizeVisionValues('object-select', values), { code: 'invalid-options' });
+  const restore = globals({ location: { origin: 'http://localhost' }, caches: cache(null) });
+  try {
+    const runtime = await fresh(), options = { workerFactory: () => assert.fail('must not start'), wasmBaseUrl: '/vendor/vision' };
+    await assert.rejects(runtime.runBrowserVision('object-select', pngFile(), { x: 0.5, y: 0.5 }, options), { code: 'invalid-operation' });
+    await assert.rejects(runtime.openObjectSelect(pngFile(), options), { code: 'model-missing' }, 'opening a picture never downloads the model');
+    await assert.rejects(runtime.openObjectSelect(pngFile(), { ...options, wasmBaseUrl: 'https://other.example/vision' }), { code: 'invalid-runtime' });
+  } finally { restore(); }
+});
+function selectFixture(answer = (data) => ({ type: 'selected', id: data.id, result: { width: 4, height: 2, alpha: Uint8Array.of(0, 255, 255, 0, 0, 200, 90, 0), coverage: 0.375 } })) {
+  const counts = { workers: 0, terminated: 0, copies: 0, copiesClosed: 0, sourceClosed: 0 }, posts = [];
+  class Bitmap { constructor(width, height, own) { this.width = width; this.height = height; this.own = own; } close() { this.own ? counts.copiesClosed++ : counts.sourceClosed++; } }
+  class WorkerMock {
+    constructor() { counts.workers++; }
+    terminate() { counts.terminated++; }
+    postMessage(data) {
+      posts.push(data);
+      if (data.type === 'open') queueMicrotask(() => { this.onmessage?.({ data: { type: 'progress', phase: 'initialize', message: 'Starting' } }); this.onmessage?.({ data: { type: 'opened', id: data.id, width: data.bitmap.width, height: data.bitmap.height } }); });
+      if (data.type === 'select') { const reply = answer(data); if (reply) queueMicrotask(() => this.onmessage?.({ data: reply })); }
+    }
+  }
+  const restore = globals({ File, Worker: WorkerMock, OffscreenCanvas: class {}, ImageBitmap: Bitmap, crypto: hashCrypto('object-select'), caches: cache(buffer('object-select')), location: { origin: 'http://localhost' }, fetch: () => assert.fail('a tap never fetches'),
+    createImageBitmap: async (source, options) => { counts.copies++; return new Bitmap(options?.resizeWidth ?? source.width ?? 800, options?.resizeHeight ?? source.height ?? 600, true); } });
+  return { restore, counts, posts, Bitmap, options: { workerFactory: () => new WorkerMock(), wasmBaseUrl: '/vendor/vision' } };
+}
+test('one picture stays open: many taps share one worker, one model load and one image copy', async () => {
+  const f = selectFixture(), events = [];
+  try {
+    const runtime = await fresh(), picture = new f.Bitmap(4000, 3000, false);
+    const session = await runtime.openObjectSelect(picture, { ...f.options, onProgress: event => events.push(event.stage) });
+    assert.deepEqual([f.posts[0].bitmap.width, f.posts[0].bitmap.height], [1024, 768], 'a large picture is sent at tap-selection size');
+    const first = await session.select({ x: 0.4, y: 0.3 }), second = await session.select({ x: 0.9, y: 0.9 });
+    assert.deepEqual([first.width, first.height, first.coverage], [4, 2, 0.375]);
+    assert.ok(first.alpha instanceof Uint8Array && first.alpha.length === 8, 'the selection is a mask, one byte per pixel');
+    assert.deepEqual(f.posts.map(post => post.type), ['open', 'select', 'select']);
+    assert.equal(f.posts[0].modelBuffer.byteLength, VISION_MODELS['object-select'].bytes);
+    assert.deepEqual([f.posts[1].x, f.posts[1].y, 'bitmap' in f.posts[1], 'modelBuffer' in f.posts[1]], [0.4, 0.3, false, false], 'a tap sends only its point');
+    assert.deepEqual([f.counts.workers, f.counts.copies, f.counts.sourceClosed, f.counts.terminated], [1, 1, 0, 0], 'the caller keeps its own bitmap');
+    assert.deepEqual(events, ['prepare', 'warmup', 'analyze', 'analyze']);
+    await assert.rejects(session.select({ x: 2, y: 0 }), { code: 'invalid-options' });
+    session.dispose(); session.dispose();
+    assert.equal(f.counts.terminated, 1); assert.equal(f.posts.at(-1).type, 'close');
+    await assert.rejects(session.select({ x: 0.5, y: 0.5 }), { code: 'closed' });
+  } finally { f.restore(); }
+});
+test('a cancelled, refused or malformed tap leaves the open picture usable; a file is decoded once', async () => {
+  let mode = 'hang';
+  const f = selectFixture(data => mode === 'hang' ? null : mode === 'none' ? { type: 'error', id: data.id, code: 'no-subject', message: 'Nothing clear was found at that point.' } : mode === 'bad' ? { type: 'selected', id: data.id, result: { width: 4, height: 2, alpha: new Uint8Array(3), coverage: 0.1 } } : { type: 'selected', id: data.id, result: { width: 1, height: 1, alpha: Uint8Array.of(255), coverage: 1 } });
+  try {
+    const runtime = await fresh(), session = await runtime.openObjectSelect(pngFile(), f.options), abort = new AbortController();
+    assert.deepEqual([f.posts[0].bitmap.width, f.posts[0].bitmap.height, f.counts.copies], [800, 600, 1], 'a small file is used as decoded');
+    const hanging = assert.rejects(session.select({ x: 0.5, y: 0.5 }, { signal: abort.signal }), { name: 'AbortError' }); abort.abort(); await hanging;
+    mode = 'none'; await assert.rejects(session.select({ x: 0.5, y: 0.5 }), { code: 'no-subject' });
+    mode = 'bad'; await assert.rejects(session.select({ x: 0.5, y: 0.5 }), { code: 'invalid-result' });
+    mode = 'ok'; assert.equal((await session.select({ x: 0.5, y: 0.5 })).coverage, 1);
+    assert.deepEqual([f.counts.workers, f.counts.terminated], [1, 0]);
+    mode = 'hang'; const pending = assert.rejects(session.select({ x: 0.1, y: 0.1 }), { name: 'AbortError' }); session.dispose(); await pending;
+    assert.equal(f.counts.terminated, 1);
+    // A host worker that cannot load its runtime answers without an id.
+    const broken = { terminate() { f.counts.terminated++; }, postMessage() { queueMicrotask(() => this.onmessage?.({ data: { type: 'error', code: 'invalid-runtime', message: 'The local vision runtime could not load.' } })); } };
+    await assert.rejects(runtime.openObjectSelect(pngFile(), { ...f.options, workerFactory: () => broken }), { code: 'invalid-runtime' }); assert.equal(f.counts.terminated, 2);
+    const cancelled = new AbortController(); cancelled.abort();
+    await assert.rejects(runtime.openObjectSelect(pngFile(), { ...f.options, signal: cancelled.signal }), { name: 'AbortError' }); assert.equal(f.counts.workers, 1);
+  } finally { f.restore(); }
+});
+function selectTaskFixture({ masks, withLegacy = true } = {}) {
+  const counts = { created: 0, segments: [], tasks: 0, results: 0, bitmaps: 0, drawn: null };
+  class Canvas { constructor(w, h) { this.width = w; this.height = h; } getContext() { return { drawImage: (_bitmap, _x, _y, w, h) => { counts.drawn = [w, h]; } }; } }
+  // A 10×10 confidence mask with a confident 4×4 square at (2..5, 2..5).
+  const square = { width: 10, height: 10, getAsFloat32Array: () => Float32Array.from({ length: 100 }, (_, i) => (i % 10 >= 2 && i % 10 <= 5 && i >= 20 && i < 60 ? 0.9 : i === 99 ? NaN : 0.02)) };
+  const task = { segment(canvas, roi) { counts.segments.push(roi); return { confidenceMasks: masks ?? [square], close() { counts.results++; } }; }, close() { counts.tasks++; } };
+  const vision = { FilesetResolver: { isSimdSupported: async () => true, forVisionTasks: async () => ({}) }, ...(withLegacy ? { InteractiveSegmenterLegacy: { createFromOptions: async (_fileset, options) => { counts.created++; counts.options = options; return task; } } } : {}), InteractiveSegmenter: { createFromOptions: () => assert.fail('the split-mode task needs a different model') } };
+  const restore = globals({ crypto: hashCrypto('object-select'), OffscreenCanvas: Canvas, location: { origin: 'http://localhost' } });
+  return { counts, restore, vision, options: () => ({ vision, bitmap: { width: 2048, height: 1024, close() { counts.bitmaps++; } }, modelBuffer: buffer('object-select'), wasmBaseUrl: 'http://localhost/vendor/vision' }) };
+}
+async function openedWorker(f, options = f.options()) {
+  const sent = [], scope = { postMessage: (message, transfer) => sent.push({ message, transfer }) };
+  installVisionWorker(f.vision, scope);
+  await scope.onmessage({ data: { type: 'open', id: 1, operation: 'object-select', ...options } });
+  return { sent, scope, tap: async (id, x, y) => { await scope.onmessage({ data: { type: 'select', id, x, y } }); return sent.at(-1).message; } };
+}
+test('the worker loads MagicTouch once, runs it per tap at the keypoint and answers with a mask', async () => {
+  const f = selectTaskFixture();
+  try {
+    const sent = [], scope = { postMessage: (message, transfer) => sent.push({ message, transfer }) };
+    installVisionWorker(f.vision, scope);
+    await scope.onmessage({ data: { type: 'select', id: 1, x: 0.35, y: 0.35 } });
+    assert.deepEqual([sent[0].message.type, sent[0].message.id, sent[0].message.code], ['error', 1, 'closed'], 'a tap before a picture is open is refused');
+    await scope.onmessage({ data: { type: 'open', id: 2, operation: 'object-select', ...f.options() } });
+    assert.deepEqual(sent.slice(1).map(item => [item.message.type, item.message.id]), [['progress', undefined], ['opened', 2]]);
+    assert.deepEqual([sent[2].message.width, sent[2].message.height, f.counts.drawn, f.counts.bitmaps], [1024, 512, [1024, 512], 1], 'the picture is drawn once and its bitmap released');
+    assert.deepEqual([f.counts.options.baseOptions.delegate, f.counts.options.outputConfidenceMasks, f.counts.options.baseOptions.modelAssetBuffer.byteLength], ['CPU', true, 6227884]);
+    await scope.onmessage({ data: { type: 'select', id: 3, x: 0.35, y: 0.35 } });
+    const hit = sent[3].message.result;
+    assert.deepEqual([sent[3].message.type, sent[3].message.id, hit.width, hit.height, hit.coverage, hit.alpha[22], hit.alpha[0], hit.alpha[99]], ['selected', 3, 10, 10, 0.16, 229, 5, 0]);
+    assert.equal(sent[3].transfer[0], hit.alpha.buffer, 'the mask is transferred, not copied');
+    await scope.onmessage({ data: { type: 'select', id: 4, x: 0.95, y: 0.95 } });
+    assert.deepEqual([sent[4].message.id, sent[4].message.code], [4, 'no-subject'], 'the selection must include the tap');
+    await scope.onmessage({ data: { type: 'select', id: 5, x: 4, y: 0 } });
+    assert.equal(sent[5].message.code, 'invalid-options');
+    await scope.onmessage({ data: { type: 'open', id: 6, operation: 'object-select', ...f.options() } });
+    assert.equal(sent.length, 6, 'one picture per worker');
+    assert.deepEqual(f.counts.segments, [{ keypoint: { x: 0.35, y: 0.35 } }, { keypoint: { x: 0.95, y: 0.95 } }]);
+    assert.deepEqual([f.counts.created, f.counts.results, f.counts.tasks], [1, 2, 0], 'one model for every tap; each result is released');
+    await scope.onmessage({ data: { type: 'close' } }); assert.equal(f.counts.tasks, 1);
+    await scope.onmessage({ data: { type: 'select', id: 7, x: 0.35, y: 0.35 } });
+    assert.equal(sent.at(-1).message.code, 'closed');
+  } finally { f.restore(); }
+});
+test('the tap worker uses the subject mask when background comes first, and fails closed', async () => {
+  const subject = { width: 2, height: 1, getAsFloat32Array: () => Float32Array.of(1, 0) }, background = { width: 2, height: 1, getAsFloat32Array: () => Float32Array.of(0, 1) };
+  const two = selectTaskFixture({ masks: [background, subject] });
+  try { assert.deepEqual(Array.from((await (await openedWorker(two)).tap(2, 0.1, 0.5)).result.alpha), [255, 0]); } finally { two.restore(); }
+  const wrong = selectTaskFixture({ masks: [{ width: 3, height: 3, getAsFloat32Array: () => new Float32Array(4) }] });
+  try { assert.equal((await (await openedWorker(wrong)).tap(2, 0.5, 0.5)).code, 'invalid-result'); assert.equal(wrong.counts.results, 1); } finally { wrong.restore(); }
+  const old = selectTaskFixture({ withLegacy: false });
+  try { assert.equal((await openedWorker(old)).sent.at(-1).message.code, 'unsupported-browser'); assert.equal(old.counts.bitmaps, 1); } finally { old.restore(); }
+  const forged = selectTaskFixture();
+  try {
+    assert.equal((await openedWorker(forged, { ...forged.options(), modelBuffer: new ArrayBuffer(12) })).sent.at(-1).message.code, 'invalid-model'); assert.deepEqual([forged.counts.created, forged.counts.bitmaps], [0, 1]);
+    await assert.rejects(executeVisionTask({ ...forged.options(), operation: 'object-select', values: { x: 0.5, y: 0.5 } }), { code: 'invalid-operation' });
+  } finally { forged.restore(); }
 });

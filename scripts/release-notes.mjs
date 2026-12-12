@@ -58,6 +58,25 @@ export const localDate = (now = new Date()) => [now.getFullYear(), now.getMonth(
 export function releaseHighlights(notes) {
   return [...notes.matchAll(/^- \*\*(.+?)\*\*/gm)].map(match => match[1].replace(/[.:]\s*$/, '').trim());
 }
+/**
+ * Highlights grouped by the notes' `#### Theme` headings, e.g. [['On the graphics card', ['Grade and LUT…']]].
+ * Bullets under a `### Kind` with no theme of their own group under that kind ("Fixed"). Null when the
+ * notes have no themes, so a flat changelog keeps the flat list.
+ */
+export function releaseThemes(notes) {
+  if (!/^#### \S/m.test(notes)) return null;
+  const groups = [];
+  let label = null;
+  for (const line of notes.split('\n')) {
+    const heading = /^(#{3,4}) (.+?)\s*$/.exec(line);
+    if (heading) { label = heading[2]; continue; }
+    const lead = /^- \*\*(.+?)\*\*/.exec(line)?.[1].replace(/[.:]\s*$/, '').trim();
+    if (!lead) continue;
+    if (groups.at(-1)?.[0] !== label) groups.push([label ?? 'Changes', []]);
+    groups.at(-1)[1].push(lead);
+  }
+  return groups;
+}
 /** GitHub's heading anchor for a changelog section. */
 export const changelogAnchor = (version, date) => `${version}--${date}`.replaceAll('.', '');
 
@@ -75,7 +94,8 @@ export function cutChangelog(text, version, date) {
 export function releaseSection({ version, date, notes, contract = AGENT_WORKSPACE_CONTRACT_VERSION, catalog = AGENT_CATALOG }) {
   const groups = catalogGroups(catalog).map(([label, agents]) => `${agents.length} ${label}`);
   const counts = `${groups.slice(0, -1).join(', ')} and ${groups.at(-1)}`;
-  const highlights = releaseHighlights(notes).map(item => `- ${item}`).join('\n');
+  const themes = releaseThemes(notes);
+  const highlights = (themes ? themes.map(([theme, leads]) => `- **${theme}:** ${leads.join('; ')}`) : releaseHighlights(notes).map(item => `- ${item}`)).join('\n');
   return `## SDK ${version}\n\nReleased ${date} with workspace contract ${contract}. The catalog has ${catalog.length} templates: ${counts} entries. Portable v1 manifests and saved recipe fields stay compatible.\n\n${highlights ? `${highlights}\n\n` : ''}Every change is described in the [changelog](../CHANGELOG.md#${changelogAnchor(version, date)}).\n\n`;
 }
 
@@ -140,6 +160,19 @@ export function embedGuide(markdown, path, levels = 2) {
     }));
 }
 
+/**
+ * The release guide without its `## SDK x.y.z` summaries: they repeat the changelog's bold leads, so
+ * llms-full.txt keeps one link to the changelog in their place and its byte budget goes to the API.
+ */
+export function stripReleaseSummaries(markdown) {
+  let linked = false;
+  return markdown.replace(/^## SDK \d+\.\d+\.\d+[ \t]*\n[\s\S]*?(?=^## |(?![\s\S]))/gm, () => {
+    if (linked) return '';
+    linked = true;
+    return '## Release summaries\n\nWhat each release added, grouped by theme, is in the [changelog](../CHANGELOG.md).\n\n';
+  });
+}
+
 /** llms.txt (llmstxt.org layout): a deterministic map of the SDK for AI coding agents. */
 export function buildLlmsTxt({ pkg, declarations, docs, contract = AGENT_WORKSPACE_CONTRACT_VERSION, catalog = AGENT_CATALOG }) {
   const modules = Object.entries(pkg.exports).flatMap(([subpath, target]) => {
@@ -167,7 +200,8 @@ export function buildLlmsTxt({ pkg, declarations, docs, contract = AGENT_WORKSPA
 
 /**
  * llms-full.txt: the same map with nothing behind a link. Every public declaration is inlined
- * verbatim, then the recipe skill and every guide, so one fetch gives an agent the whole API.
+ * verbatim, then the recipe skill and every guide (release summaries become a changelog link), so one
+ * fetch gives an agent the whole API.
  */
 export function buildLlmsFullTxt({ pkg, declarations, docs, skill, contract = AGENT_WORKSPACE_CONTRACT_VERSION, catalog = AGENT_CATALOG }) {
   const modules = Object.entries(pkg.exports).flatMap(([subpath, target]) => {
@@ -177,7 +211,7 @@ export function buildLlmsFullTxt({ pkg, declarations, docs, skill, contract = AG
     if (source.includes('```')) fail(`${target.types} cannot be inlined: it contains a code fence.`);
     return [`### \`${name}\``, '', `Declared in \`${target.types.slice(2)}\`, implemented in \`${target.import.slice(2)}\`.`, '', '```ts', source, '```', ''];
   });
-  const guides = Object.entries(docs).flatMap(([path, text]) => [`<!-- ${path} -->`, '', embedGuide(text, path), '']);
+  const guides = Object.entries(docs).flatMap(([path, text]) => [`<!-- ${path} -->`, '', embedGuide(path === 'docs/release-and-feature.md' ? stripReleaseSummaries(text) : text, path), '']);
   const recipe = skill ? ['## Building a recipe', '', `<!-- ${LLMS_SKILL} -->`, '', embedGuide(skill.replace(/^---\n[\s\S]*?\n---\n/, ''), LLMS_SKILL), ''] : [];
   return [
     `# OptimAI Creative Agents: full reference`, '',

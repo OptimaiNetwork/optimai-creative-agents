@@ -31,7 +31,7 @@ Use `canvasLabRecipeSettings(id, values)` to normalize recipe fields into direct
 
 ## Browser vision
 
-These three tools analyze one selected still image using a fixed reviewed MediaPipe model. The host installs the pinned optional dependency, serves a reviewed local worker and WASM assets, and applies the selected-agent model setup policy. See [browser vision setup](./runtimes.md#browser-vision).
+These three tools analyze one selected still image with a fixed reviewed MediaPipe model. The host installs the pinned optional dependency, serves a reviewed local worker and WASM assets, and applies the selected-agent model setup policy; see [browser vision setup](./runtimes.md#browser-vision).
 
 | Agent | Template ID | Reviewed operation | Actual result |
 | --- | --- | --- | --- |
@@ -39,9 +39,7 @@ These three tools analyze one selected still image using a fixed reviewed MediaP
 | Motion Pose | `motion-pose` | `pose-reference` | Pose overlay for one person with 33 body landmarks; PNG and landmark analysis |
 | Face Performance | `face-performance` | `face-reference` | Face overlay with 478 landmarks and raw blendshape coefficients; PNG and analysis |
 
-Person Cutout uses Selfie Segmenter (249,537 bytes); Motion Pose uses Pose Landmarker Lite (5,777,746 bytes); Face Performance uses Face Landmarker (3,758,596 bytes). Downloads use fixed URLs, exact byte lengths and SHA-256 verification. Running a tool does not download its model implicitly.
-
-Image inputs share the 20 MiB, 4096-pixel-per-side and 16-million-pixel limits. Analysis and PNG output are scaled to at most 1600 pixels per side. Inference uses a local CPU WASM worker with a 60-second timeout and cancellation. Detection quality depends on visibility, lighting and occlusion; missing subjects produce an error.
+The models (Selfie Segmenter, Pose Landmarker Lite, Face Landmarker) are pinned by URL, byte length and SHA-256 and never downloaded implicitly. Inputs share the 20 MiB, 4096-pixel-per-side and 16-million-pixel limits. A fourth pinned model, MagicTouch (`object-select`), gives a host's own editor tap-to-select masks and has no template.
 
 Select & Replace's local implementation segments people rather than performing arbitrary regional replacement. Motion Pose produces a still reference rather than animation or measured body distances. Face Performance provides geometry and raw rig coefficients; it does not identify people, infer emotions or personality, or swap faces. The templates can also prepare direction for a separate host workflow.
 

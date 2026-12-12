@@ -9,7 +9,7 @@ The examples below use relative imports from an entry file at the cloned reposit
 | [Canvas](#canvas-processing) | Local browser; no model or dependency install | PNG images and design artboards |
 | [Browser writing](#browser-writing) | WebGPU, pinned WebLLM dependency, local worker and selected-agent model setup | Validated written documents |
 | [Built-in browser writing](#built-in-browser-writing) | A desktop Chrome or Edge with a built-in language model; no dependency, worker or SDK download | Validated written documents |
-| [Browser vision](#browser-vision) | Pinned MediaPipe dependency, local WASM/worker and selected-agent model setup | Person cutout PNGs, pose or face landmarks |
+| [Browser vision](#browser-vision) | Pinned MediaPipe dependency, local WASM/worker and selected-agent model setup | Person cutout PNGs, pose or face landmarks, tap-to-select masks |
 | [Interactive 3D](#interactive-3d-scenes) | Optional pinned Three.js; browser WebGL | Real scene preview, PNG and scene recipe |
 | [Camera and avatar](#camera-effects-and-face-driven-avatars) | Explicit camera permission; optional pinned face tracking worker | Canvas filters and original avatar rendering |
 | [Local Ollama](#local-ollama-writing) | Already running local service and installed eligible model | Validated written documents |
@@ -521,7 +521,7 @@ Install the reviewed optional dependency in your isolated browser host:
 npm install --save-exact @mediapipe/tasks-vision@1.1.0
 ```
 
-Bundle a local worker that imports the MediaPipe namespace and calls `installVisionWorker(vision)` from `src/vision-processor.mjs`. Copy the official `vision_wasm_module_internal.js` and `.wasm` files into the host's local static assets, and supply their same-origin directory as `wasmBaseUrl`. No worker, executable URL or WASM path is taken from a recipe. The host is responsible for serving reviewed dependency assets and retaining their upstream licenses.
+Bundle a local worker that imports the MediaPipe namespace and calls `installVisionWorker(vision)` from `src/vision-processor.mjs`. Copy the official `vision_wasm_module_internal.js` and `.wasm` files into the host's static assets and pass their same-origin directory as `wasmBaseUrl`. No worker, executable URL or WASM path comes from a recipe; the host serves the reviewed assets and keeps their upstream dependency and model licenses.
 
 ```js
 import { downloadVisionModel, runBrowserVision } from './src/vision-runtime.mjs';
@@ -539,13 +539,15 @@ const result = await runBrowserVision('person-cutout', file, {
 console.log(result.blob, result.analysis);
 ```
 
-Person Cutout uses Selfie Segmenter (249,537 bytes) for people in portrait photos. Motion Pose uses Pose Landmarker Lite (5,777,746 bytes) for one person's 33 body landmarks. Face Performance uses Face Landmarker (3,758,596 bytes) for one visible face's 478 landmarks and raw blendshape coefficients. It does not identify people, infer personality or emotions, or swap faces. Model URLs are fixed official Google storage version-1 assets and checked against exact byte lengths and SHA-256 hashes. `getVisionModelStatus()` reads local cache only; `runBrowserVision()` never implicitly downloads a model. `loadVisionModelBuffer()` returns owned verified bytes and can prepare a missing model when `downloadIfMissing: true`; use `false` for cache-only access.
+Person Cutout uses Selfie Segmenter (249,537 bytes) for people in portrait photos. Motion Pose uses Pose Landmarker Lite (5,777,746 bytes) for one person's 33 body landmarks. Face Performance uses Face Landmarker (3,758,596 bytes) for one visible face's 478 landmarks and raw blendshape coefficients. It does not identify people, infer personality or emotions, or swap faces. Models are fixed official Google storage version-1 files, checked by exact byte length and SHA-256. `getVisionModelStatus()` reads the local cache only and `runBrowserVision()` never downloads; `loadVisionModelBuffer()` returns owned verified bytes and prepares a missing model unless `downloadIfMissing: false`.
+
+**Tap to select.** For a host's own picture editor, `openObjectSelect(image, { workerFactory, wasmBaseUrl })` opens one picture with MediaPipe's MagicTouch interactive segmenter (`object-select`, 6,227,884 bytes, Apache-2.0), pinned, verified and never downloaded implicitly, like the models above. `session.select({ x, y })` takes a 0–1 point and resolves a mask, never a cut-out, or rejects `no-subject`. One worker keeps both loaded until `session.dispose()`, so later taps only run the model. Small or far-away subjects are out of the model's scope, and it must never be used for surveillance or to recognise people.
 
 Vision progress events use the shared [progress shape](./host-integration.md#show-staged-progress-with-one-event-shape): `stage` is download, verify, ready, prepare, warmup, analyze or render, downloads carry `loaded`/`total` bytes, and the older `phase` field is kept (`initialize` there is `warmup`).
 
-Vision requires HTTPS or localhost, Web Crypto, Web Workers, ImageBitmap, OffscreenCanvas and WASM SIMD support. It uses a CPU worker and does not require WebGPU. Check the target browser before enabling the workspace.
+Vision requires HTTPS or localhost, Web Crypto, Web Workers, ImageBitmap, OffscreenCanvas and WASM SIMD. It runs in a CPU worker and needs no WebGPU.
 
-Selected PNG, JPEG and WebP images remain in the browser. Inputs are limited to 20 MiB, 4096 pixels per side and 16 million pixels; analysis and PNG output are scaled to at most 1600 pixels per side. A CPU WASM worker is stopped after 60 seconds or on cancellation. Results depend on subject visibility and the model's training scope; an undetected subject produces a useful error rather than a fabricated landmark result. Raw landmark analysis is available in `result.analysis`; the consumer can create a reviewed JSON export if needed.
+Selected PNG, JPEG and WebP images remain in the browser. Inputs are limited to 20 MiB, 4096 pixels per side and 16 million pixels; analysis and PNG output are scaled to at most 1600 pixels per side. The CPU WASM worker is stopped after 60 seconds or on cancellation. Results depend on subject visibility and the model's training scope: an undetected subject produces an error, never a fabricated result. Raw landmarks are in `result.analysis` for a reviewed JSON export.
 
 ### Matte refinement
 
@@ -662,7 +664,7 @@ stage.splatUp('z');                                              // which captur
 
 ## Camera effects and face-driven avatars
 
-`camera-runtime`, `camera-renderer`, `camera-tracking` and `camera-worker` are reusable public modules. They do not import Studio services. The host owns camera permission, selected media decoding, its render loop, snapshot/recording UI and any subsequent handoff. Basic clean/neon/prism/duotone/film canvas effects and the original avatar demo do not require a face-model download. Halo anchoring and face-driven avatar controls use a local Face Landmarker worker.
+`camera-runtime`, `camera-renderer`, `camera-tracking` and `camera-worker` are reusable public modules that import no Studio services. The host owns camera permission, selected media decoding, its render loop, snapshot/recording UI and any subsequent handoff. Basic clean/neon/prism/duotone/film canvas effects and the original avatar demo do not require a face-model download. Halo anchoring and face-driven avatar controls use a local Face Landmarker worker.
 
 ```js
 import { cameraRecipeSettings, createCameraLease, createFaceRigSmoother, faceRigAt } from './src/camera-runtime.mjs';
@@ -692,9 +694,9 @@ avatar.render(smoother.next(faceRigAt(latestFace, now, settings.mirror), now));
 // Close/hidden/cancel: tracker.dispose(); avatar.dispose(); lease.close(); cancelAnimationFrame(loop);
 ```
 
-The host's same-origin worker entry imports its locally served pinned MediaPipe bundle, then calls `installCameraWorker(vision)`. Use `loadVisionModelBuffer('face-reference')` to obtain cache-first verified bytes; the camera worker checks the exact model length and SHA-256 again before creating the task. `createFaceTracker` transfers ownership of the buffer to the worker. Worker and WASM paths are trusted host code; they must not come from recipe values. Its processing canvas is 640 × 360, face frames are compact, and the tracking pipeline keeps one bitmap/inference in flight at a 100 ms interval. Missing or stale faces return neutral rig values rather than retaining a previous person's motion.
+The host's same-origin worker entry imports its pinned MediaPipe bundle and calls `installCameraWorker(vision)`. `loadVisionModelBuffer('face-reference')` gives cache-first verified bytes, which `createFaceTracker` transfers to the worker and the worker checks again. The processing canvas is 640 × 360, and the pipeline keeps one bitmap/inference in flight at a 100 ms interval. Missing or stale faces return neutral rig values rather than a previous person's motion.
 
-`drawCameraSource` performs a cover crop; `drawCameraEffect` draws selected filters; `drawFaceHalo` draws landmark-aligned graphics. `faceRigFromFrame`, `faceRigAt` and `createFaceRigSmoother` map bounded transform/blendshape data into an original procedural avatar. Mirroring is applied after inference. Live camera access requires HTTPS/localhost and explicit browser permission, as documented by [getUserMedia](https://developer.mozilla.org/en-US/docs/Web/API/MediaDevices/getUserMedia). Face Landmarker calls are synchronous, so this implementation follows [Google's Web Worker recommendation](https://developers.google.com/edge/mediapipe/solutions/vision/face_landmarker/web_js).
+`drawCameraSource` cover-crops, `drawCameraEffect` draws the selected filter and `drawFaceHalo` draws landmark-aligned graphics. `faceRigFromFrame`, `faceRigAt` and `createFaceRigSmoother` map bounded transform/blendshape data into an original procedural avatar. Mirroring is applied after inference. Live camera access needs HTTPS/localhost and explicit browser permission ([getUserMedia](https://developer.mozilla.org/en-US/docs/Web/API/MediaDevices/getUserMedia)). Face Landmarker calls are synchronous, so this implementation follows [Google's Web Worker recommendation](https://developers.google.com/edge/mediapipe/solutions/vision/face_landmarker/web_js).
 
 The public camera engines render canvases, not a finished recording container. A host can capture snapshots or use a browser-supported `MediaRecorder` on the canvas stream, enforce its recording duration/size limits and offer an explicit download. Studio's host limits recording to 30 seconds/32 MiB. It requests no microphone track for this feature. These effects are not identity face swaps, emotion detection or a guarantee of frame-rate on every device. Stop all camera tracks when the workspace closes or becomes hidden, including late permission responses; `createCameraLease` handles that late-response ownership.
 
@@ -907,17 +909,15 @@ The stdio adapter is documented in [the MCP guide](./mcp.md). It implements prot
 
 ## MediaPipe worker packaging
 
-For MediaPipe 1.1.0, preserve the native ES module's dynamic WASM import. Copy `vision_bundle.mjs` next to the pinned WASM assets and import that same-origin static bundle with your bundler's dynamic-import-ignore option inside the local worker. Install the worker handler before dispatching inference, or queue the first message until initialization completes. Importing the package through a bundler that rewrites its variable WASM import can fail at runtime even when the build succeeds.
+For MediaPipe 1.1.0, copy `vision_bundle.mjs` next to the pinned WASM assets and import that same-origin bundle inside the local worker with your bundler's dynamic-import-ignore option: a bundler that rewrites the module's variable WASM import can fail at runtime even when the build succeeds. Install the worker handler before dispatching inference, or queue the first message until it is ready.
 
-The equivalent worker entry uses the reviewed SDK handler:
+The worker entry:
 
 ```js
 import * as vision from '/vision-assets/vision_bundle.mjs';
 import { installVisionWorker } from './src/vision-processor.mjs';
 installVisionWorker(vision);
 ```
-
-Serve this entry and the static dependency assets on the host's own origin. The recipe does not select their paths. Keep the upstream dependency and model licenses with any redistributed assets.
 
 ## Compatibility and troubleshooting
 
@@ -926,7 +926,6 @@ Serve this entry and the static dependency assets on the host's own origin. The 
 | Canvas preview fails | Serve the repository over localhost; use a real PNG, JPEG or WebP within the documented pixel limits. |
 | Browser writer is unavailable | Check secure context, WebGPU with `shader-f16`, workers and available GPU memory. No remote fallback is enabled. |
 | Vision says a model is missing | Check selected-agent setup progress, or use Download after Data Saver/manual setup. Cache-only loading cannot download it. |
-| MediaPipe WASM fails to load | Serve the pinned native bundle and its WASM files together on the same origin; preserve its variable imports. |
 | Ollama is unavailable | Start the service outside this SDK and use a literal-loopback endpoint. `localhost` is deliberately rejected by the Node runtime. |
 | A writing run fails validation | Try a shorter brief or another eligible installed model. Invalid output is reported after one bounded repair attempt. |
 | CLI reports unknown arguments | Use `node scripts/run.mjs --help` and `node scripts/smoke.mjs --help`; scaffold usage is `npm run create -- my-agent --template story-seed`. |

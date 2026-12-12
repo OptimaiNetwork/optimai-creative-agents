@@ -1,6 +1,6 @@
 # OptimAI Creative Agents
 
-> Local-first browser AI, creative workflows and a community builder SDK. MIT-licensed JavaScript SDK, version 0.5.0, workspace contract 1.4, 40 reviewed agent templates. Node.js >=20 and modern browsers; no runtime dependencies.
+> Local-first browser AI, creative workflows and a community builder SDK. MIT-licensed JavaScript SDK, version 0.6.0, workspace contract 1.4, 40 reviewed agent templates. Node.js >=20 and modern browsers; no runtime dependencies.
 
 How to work with this SDK:
 
@@ -19,7 +19,7 @@ How to work with this SDK:
 - [`@optimai/creative-agents/browser-writing-runtime`](src/browser-writing-runtime.d.mts): BROWSER_AGENT_MODEL, BROWSER_AGENT_APP_CONFIG, BrowserAgentError, createBrowserWritingRuntime, compactWritingMessages, sceneWritingStep, browserSupport, createBrowserAgentRuntime. Types: BrowserAgentProgress, BrowserAgentStatus, BrowserAgentOptions, BrowserWritingRuntime, BrowserWritingEngineSession.
 - [`@optimai/creative-agents/builtin-writing-runtime`](src/builtin-writing-runtime.d.mts): BUILTIN_AGENT_MODEL, builtinSupport, createBuiltinWritingRuntime, createBuiltinAgentRuntime. Types: BuiltinLanguageModel, BuiltinAgentSupport, BuiltinAgentStatus, BuiltinAgentOptions, BuiltinWritingRuntime.
 - [`@optimai/creative-agents/browser-writing-worker`](src/browser-writing-worker.d.mts): attachBrowserWritingWorker.
-- [`@optimai/creative-agents/vision-runtime`](src/vision-runtime.d.mts): VISION_MODELS, VISION_LIMITS, VisionError, getVisionAnalysisSize, normalizeVisionValues, getVisionModelStatus, downloadVisionModel, loadVisionModelBuffer, runBrowserVision. Types: VisionOperation, VisionProgress, VisionModel, VisionModelStatus, VisionResult.
+- [`@optimai/creative-agents/vision-runtime`](src/vision-runtime.d.mts): VISION_MODELS, VISION_LIMITS, VisionError, getVisionAnalysisSize, normalizeVisionValues, getVisionModelStatus, downloadVisionModel, loadVisionModelBuffer, runBrowserVision, openObjectSelect. Types: VisionOperation, VisionModelOperation, VisionProgress, VisionModel, VisionHostOptions, VisionModelStatus, VisionResult, ObjectSelectSession.
 - [`@optimai/creative-agents/vision-processor`](src/vision-processor.d.mts): executeVisionTask, personMaskAlpha, installVisionWorker.
 - [`@optimai/creative-agents/schema`](schema/agent-manifest.schema.json): JSON Schema.
 - [`@optimai/creative-agents/legacy-tool-schema`](schema/tool-manifest.schema.json): JSON Schema.

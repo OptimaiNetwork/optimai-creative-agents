@@ -83,6 +83,22 @@ npm run typecheck
 
 The gate compiles every declaration listed in `package.json` `exports` under `strict`, together with [`test/types/usage.mts`](../test/types/usage.mts), a consumer sample that imports each module by package name. Its `@ts-expect-error` lines are mistakes the declarations must keep rejecting (a recipe granting itself network access, an unguarded unknown template), so a declaration that loosens fails the gate. Optional peers are stubbed in [`test/types/optional-peers.d.ts`](../test/types/optional-peers.d.ts), so nothing else is installed. The compiler is a tool, not a dependency: the script uses `TYPESCRIPT_DIR`, the `.cache/typecheck` folder (gitignored) or an install in a parent folder, and prints the command above when it finds none. CI pins 5.9.3. `test/types.test.mjs` also fails when a module exports a name its declaration does not, and runs the gate whenever a compiler is available.
 
+## SDK 0.6.0
+
+Released 2026-12-12 with workspace contract 1.4. The catalog has 40 templates: 12 canvas, 3 browser vision, 5 writing, 6 interactive and 14 guided entries. Portable v1 manifests and saved recipe fields stay compatible.
+
+- **On the graphics card:** Grade and LUT on the graphics card; Print looks on the graphics card; Live camera and video frames on the graphics card
+- **Depth, splats and 3D:** Orbit a captured scene live, on the graphics card; A splat still with a yaw slider in a few lines; Open a Gaussian splat capture on the device; Move through a still photo's own depth, on the device
+- **Find and select on the device:** Tap a thing in a photo and get its outline at once; Find a picture by what is in it, on the device; Find a shot among your own images by what it looks like
+- **Video export:** Export a Sound Canvas song and a Frame Sculpture turntable as real videos; One export call for every browser, a song you can render frame by frame, and Transition Lab as a video; Export a canvas to MP4 or WebM frame by frame, with an honest fallback
+- **Writing:** Write with the AI already in the browser; Writing agents get it right the first time more often
+- **Music:** Fast songs pulse at full tempo
+- **Looks and titles:** Pull a photo's palette and take it anywhere; Crisper cutout edges without a halo; Print Shop: riso, halftone and dither looks; `@optimai/creative-agents/print`; Glitches you can share and get back exactly; `@optimai/creative-agents/glitch`; Transition Lab draws real transitions; `@optimai/creative-agents/transition`; Image Finish looks the same in every browser; `@optimai/creative-agents/color-grade`; Film looks and your own `.cube` LUTs in Image Finish; `@optimai/creative-agents/lut`; Titles that stay off the subject; `@optimai/creative-agents/text-placement`; Balanced titles; `@optimai/creative-agents/typeset`
+- **Builders and AI agents:** Share a look as a link; Measure what the SDK costs on any device; AI coding agents get the whole SDK in one file, a recipe skill and types they can trust; MCP clients get typed results, icons and a recipe file to keep; Start a small app of your own in one command; Try every canvas and vision agent in one page; `@optimai/creative-agents/playground`; Install the SDK from a checkout and import it by name; See exactly what changed between two results; Gallery cards that show what an agent does; Calm variants, a flash meter and alt text for every export; Cards that say what will happen before the click; One progress shape for every engine, with the words to show for it; `@optimai/creative-agents/progress`; Settings forms that build themselves; `@optimai/creative-agents/form-schema`; Every result gets a run record you can return to; `@optimai/creative-agents/run-record`
+- **Fixed:** Saving an exported video works in every browser again
+
+Every change is described in the [changelog](../CHANGELOG.md#060--2026-12-12), and [what's new in 0.6](./whats-new-0.6.md) lists the new subpaths, optional peers and upgrade notes.
+
 ## SDK 0.5.0
 
 Released 2026-10-24 with workspace contract 1.2. The catalog has 38 templates: 10 canvas, 3 browser vision, 5 writing, 6 interactive and 14 guided entries. Portable v1 manifests and saved recipe fields stay compatible.
