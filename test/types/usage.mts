@@ -28,6 +28,7 @@ import { createAssetEmbedder, siglipMatchChance, assetEmbedderPlan, type AssetEm
 import { drawSplatPreview, prepareSplatPreview, readSplatFile, renderSplats, splatBounds, splatOrbitCamera, writeSplatFile, SPLAT_VIEWS, type Splats } from '@optimai/creative-agents/splat';
 import { runCanvasLab } from '@optimai/creative-agents/canvas-lab';
 import { prepareCreativeAgentTask } from '@optimai/creative-agents/agent-runtime';
+import { drawReframedFrame, planReframe, reframeOutputSize, reframeWindowAt, type ReframePlan } from '@optimai/creative-agents/reframe';
 import { checkConstrainedSchema, maxJsonLength, writingFormat } from '@optimai/creative-agents/writing-schema';
 
 // Build and validate a recipe.
@@ -184,3 +185,12 @@ export async function liveSplat(stage: Scene3DController, file: ArrayBuffer): Pr
 const remixToken: Promise<string> = encodeRecipeLink({ templateId: 'glitch-cut', values: { amount: 60 }, hash: null }, { includeText: false });
 const remixLink: Promise<RecipeLink> = decodeRecipeLink('r1j.e30');
 void remixToken; void remixLink;
+
+export function reframe(ctx: CanvasRenderingContext2D, video: HTMLVideoElement, thumbs: ImageData[]): number {
+  const plan: ReframePlan = planReframe(thumbs.map((t, i) => ({ time: i / 10, data: t.data, width: t.width, height: t.height })), { aspect: '4:5', mode: 'hold' });
+  planReframe([{ subject: { x: 0.4, y: 0.5 }, faces: [{ x: 0, y: 0, width: 0.1, height: 0.1 }] }], { aspect: 0.5625, sourceWidth: 1920, sourceHeight: 1080 });
+  // @ts-expect-error mode is follow or hold
+  planReframe([], { mode: 'zoom' });
+  drawReframedFrame(ctx, video, reframeWindowAt(plan, video.currentTime));
+  return reframeOutputSize(1920, 1080, '9:16').width + plan.shots;
+}

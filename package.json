@@ -224,6 +224,11 @@
       "import": "./src/compare.mjs",
       "default": "./src/compare.mjs"
     },
+    "./reframe": {
+      "types": "./src/reframe.d.mts",
+      "import": "./src/reframe.mjs",
+      "default": "./src/reframe.mjs"
+    },
     "./benchmark": {
       "types": "./src/benchmark.d.mts",
       "import": "./src/benchmark.mjs",

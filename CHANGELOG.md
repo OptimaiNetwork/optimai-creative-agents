@@ -4,6 +4,8 @@ Notable changes to OptimAI Creative Agents. Each entry names what a builder or c
 
 ## Unreleased
 
+- **Turn a landscape clip into a vertical one that follows the subject.** The new `@optimai/creative-agents/reframe` subpath plans a 9:16, 4:5 or 1:1 crop over sampled thumbnails: `planReframe` finds the subject (smart-crop focus, face boxes or a point you give), holds still inside a dead zone, follows with One-Euro smoothing and a speed cap, and jumps cleanly at hard cuts it finds by itself. `reframeWindowAt` gives the crop at any playback time, `drawReframedFrame` draws a full frame through it and `reframeOutputSize` picks even export sizes. `mode: 'hold'` keeps one crop per shot for talking heads. See [vertical reframe](./docs/runtimes.md#vertical-reframe).
+
 ## 0.6.0 — 2026-12-12
 
 ### Added

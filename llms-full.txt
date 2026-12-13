@@ -2124,6 +2124,87 @@ export declare function stepSplit(position: number, key: string, options?: { ste
 export declare function compareImages(a: ComparableSource, b: ComparableSource, options?: CompareOptions & { signal?: AbortSignal }): Promise<Comparison>;
 ```
 
+### `@optimai/creative-agents/reframe`
+
+Declared in `src/reframe.d.mts`, implemented in `src/reframe.mjs`.
+
+```ts
+import type { FocusMap } from './smart-crop.mjs';
+
+export declare const REFRAME_ASPECTS: Readonly<{ '9:16': number; '4:5': number; '1:1': number }>;
+export declare const REFRAME_DEFAULTS: Readonly<{ aspect: '9:16'; mode: 'follow'; deadZone: number; maxSpeed: number; minCutoff: number; beta: number; cutSimilarity: number; cutChange: number; fps: number }>;
+export declare const REFRAME_LIMITS: Readonly<{ maxFrames: 18000; maxDeadZone: number; maxSpeed: number; compareSide: number; maxOutputSide: number }>;
+export declare const REFRAME_MODES: readonly ['follow', 'hold'];
+
+export type ReframeAspect = keyof typeof REFRAME_ASPECTS | `${number}:${number}` | number;
+export type ReframeMode = (typeof REFRAME_MODES)[number];
+/** A box as fractions (0–1) of the source frame. */
+export type ReframeBox = { x: number; y: number; width: number; height: number };
+
+/** One sampled frame: an RGBA thumbnail (≤ 96 px edge is plenty) and/or a focus map, faces, a subject point or a cut mark. */
+export type ReframeFrame = {
+    /** Seconds; defaults to index / fps. */
+    time?: number;
+    data?: Uint8ClampedArray | Uint8Array;
+    width?: number;
+    height?: number;
+    focus?: FocusMap;
+    faces?: readonly ReframeBox[];
+    subject?: { x: number; y: number };
+    /** true starts a new shot here; false forbids one. */
+    cut?: boolean;
+};
+
+export type ReframeOptions = {
+    aspect?: ReframeAspect;
+    /** follow tracks the subject; hold keeps one crop per shot (talking heads). */
+    mode?: ReframeMode;
+    sourceWidth?: number;
+    sourceHeight?: number;
+    /** Share of the crop (0–0.45) the subject can drift from its centre before the camera moves. Default 0.1. */
+    deadZone?: number;
+    /** Top camera speed in crop widths (or heights) per second. Default 1.5. */
+    maxSpeed?: number;
+    /** One-Euro smoothing: cutoff at rest (Hz) and how fast it opens with speed. */
+    minCutoff?: number;
+    beta?: number;
+    /** A cut needs at least `cutChange` of pixels changed and overall structure below `cutSimilarity`. */
+    cutSimilarity?: number;
+    cutChange?: number;
+    /** Sample rate for frames without a time. Default 10. */
+    fps?: number;
+};
+
+export type ReframeWindow = Readonly<ReframeBox & { time: number; target: number; cut: boolean; shot: number }>;
+export type ReframePlan = Readonly<{
+    aspect: number;
+    mode: ReframeMode;
+    axis: 'x' | 'y' | null;
+    source: Readonly<{ width: number; height: number }>;
+    windows: readonly ReframeWindow[];
+    cuts: readonly number[];
+    shots: number;
+    /** Share of frame steps in which the crop moved (0–1). */
+    moving: number;
+}>;
+
+/** A crop aspect (width / height) from a preset, an "a:b" string or a positive number. */
+export declare function resolveReframeAspect(aspect?: ReframeAspect): number;
+/** Plan a smooth, cut-aware moving crop over sampled frames. */
+export declare function planReframe(frames: readonly ReframeFrame[], options?: ReframeOptions): ReframePlan;
+/** The crop window at any playback time; linear between samples, never blended across a cut. */
+export declare function reframeWindowAt(plan: ReframePlan, time: number): ReframeWindow;
+/** Even output pixels for an export of the crop, never upscaled, long side at most `maxSide` (1920). */
+export declare function reframeOutputSize(sourceWidth: number, sourceHeight: number, aspect?: ReframeAspect, options?: { maxSide?: number }): Readonly<{ width: number; height: number; crop: Readonly<{ width: number; height: number }> }>;
+/** Draw a source through a window onto the canvas (or a destination box); returns the source rectangle. */
+export declare function drawReframedFrame(
+    ctx: { canvas?: { width: number; height: number }; drawImage(...args: any[]): void },
+    source: CanvasImageSource | { videoWidth?: number; videoHeight?: number; width?: number; height?: number },
+    window: ReframeBox,
+    options?: { sourceWidth?: number; sourceHeight?: number; dx?: number; dy?: number; dWidth?: number; dHeight?: number },
+): Readonly<ReframeBox>;
+```
+
 ### `@optimai/creative-agents/benchmark`
 
 Declared in `src/benchmark.d.mts`, implemented in `src/benchmark.mjs`.
@@ -3045,6 +3126,28 @@ context.drawImage(bitmap, area.x, area.y, area.width, area.height, 0, 0, 1080, 1
 ```
 
 `computeFocusMap(rgba, width, height)` and `findFocusCrop(map, width, height, aspect)` expose the pure steps, which also run in Node. Package consumers import `@optimai/creative-agents/smart-crop`.
+
+##### Vertical reframe
+
+`@optimai/creative-agents/reframe` turns a landscape clip into a 9:16, 4:5 or 1:1 one that follows the subject. It plans on small thumbnails, so a host samples the video (ten frames a second at 96 pixels wide is plenty), plans once and then draws every full frame with one `drawImage`.
+
+```js
+import { planReframe, reframeOutputSize, reframeWindowAt, drawReframedFrame } from '@optimai/creative-agents/reframe';
+
+// frames: [{ time, data, width, height }], RGBA thumbnails read from the video at 10 fps
+const plan = planReframe(frames, { aspect: '9:16', sourceWidth: video.videoWidth, sourceHeight: video.videoHeight });
+const size = reframeOutputSize(video.videoWidth, video.videoHeight, '9:16'); // { width: 608, height: 1080 } for 1080p
+canvas.width = size.width; canvas.height = size.height;
+drawReframedFrame(canvas.getContext('2d'), video, reframeWindowAt(plan, video.currentTime));
+```
+
+Each frame names a target on the axis the crop can slide along. An explicit `subject: { x, y }` wins, then the area-weighted centre of `faces` (boxes as fractions, from any detector you already run), then the [focus-aware crop](docs/runtimes.md#focus-aware-cropping) of its pixels or `focus` map. Frames that say nothing hold the last target, and a shot that opens blank starts on its first subject.
+
+The camera is a small virtual operator. It holds still while the target stays inside a dead zone around the crop's centre (`deadZone`, 0.1 of the crop), follows through a One-Euro filter when the target leaves it (`minCutoff` 0.6 Hz, `beta` 12, see [landmark smoothing](docs/runtimes.md#landmark-smoothing)), and never moves faster than `maxSpeed` (1.5 crop widths a second). A still subject therefore gives a perfectly still crop, even when detection wobbles by a few per cent.
+
+Hard cuts are found by comparing each thumbnail with the one before it ([`compareOutputs`](docs/host-integration.md#compare-two-results-with-a-beforeafter-slider)): a cut needs at least `cutChange` (0.25) of the pixels changed and the overall structure below `cutSimilarity` (0.5), so a camera pan over a busy scene is not a cut. Mark a frame `cut: true` or `cut: false` to override. At a cut the filter resets and the crop jumps to the new shot's subject on that frame, and `reframeWindowAt` never slides across it. `mode: 'hold'` keeps one crop per shot at the shot's median subject, for talking heads.
+
+The plan is frozen: `windows` (one `{ time, x, y, width, height, target, cut, shot }` per sample, fractions of the source), `cuts`, `shots`, `axis` (`x` for a wide source, `y` for a tall one, `null` when the aspects match) and `moving` (the share of steps in which the crop moved). `reframeOutputSize` gives even export sizes for video encoders, never upscaled, with the long side capped at `maxSide` (1920). Plans are limited to 18,000 samples (30 minutes at 10 fps).
 
 ##### Pixel color grade
 
@@ -4030,6 +4133,7 @@ A broader host can add these reviewed runtime adapters:
 | Accessible motion and alt text | `accessibility` → `createMotionPreference`, `reducedMotionSettings`, `getAgentMotion`, `measureFlashes`, `frameLuminance`, `createFlashLimiter`, `describeAgentOutput`, `colorName` | One reduced-motion source with an in-app override for the 3D and frame sculpture stages, each agent's reduced variant, the WCAG 2.3.1 flash limiter and a flash meter for rendered frames, and alt text for any export written from its settings; Node and browser |
 | Card previews | `card-preview` → `renderAgentPreview`, `createPreviewPlayer`, `getAgentPreview` | A small deterministic looping animation per agent for gallery cards (shapes only, no text or images, nothing flashes); hover-to-play with a poster frame for reduced motion; Node, workers and the browser |
 | A/B compare | `compare` → `compareOutputs`, `compareImages`, `describeComparison`, `splitView`, `stepSplit` | How two results differ (share changed, PSNR, SSIM-lite structure, OKLab colour shift, changed region, optional diff heatmap) in numbers and plain words, plus the clip and keyboard steps for a before/after slider; Node and browser |
+| Vertical reframe | `reframe` → `planReframe`, `reframeWindowAt`, `drawReframedFrame`, `reframeOutputSize`, `resolveReframeAspect` | A smooth, cut-aware moving 9:16, 4:5 or 1:1 crop over sampled video thumbnails (focus map, faces or a subject point), with a dead zone, One-Euro smoothing, a speed cap and a hold-per-shot mode; Node and browser. See [vertical reframe](docs/runtimes.md#vertical-reframe) |
 | Progress | `progress` → `normalizeProgress`, `describeProgress`, `progressSteps`, `createProgressReporter`, `ENGINE_PROGRESS_STAGES` | One `{ stage, message, loaded, total, frame, frames, progress }` event from vision, writing, frame sampling and canvas runs, staged words for it and a stepper; Node and browser |
 | Model preparation | `model-setup` → `getModelSetupPolicy`, `createModelSetupController`, `describeModelSetup`, `formatBytes` | Automatic/manual/unsupported decision, one abortable setup state machine with byte progress, and readable sizes; host supplies the reviewed load and check calls |
 | Built-in browser writing | `builtin-writing-runtime` → `createBuiltinAgentRuntime`, `builtinSupport` | Validated written artifact from the browser's own language model (desktop Chrome or Edge); no dependency, worker or SDK download, and `status()` says whether it is ready, downloadable or unavailable ([guide](docs/runtimes.md#built-in-browser-writing)) |

@@ -86,6 +86,28 @@ context.drawImage(bitmap, area.x, area.y, area.width, area.height, 0, 0, 1080, 1
 
 `computeFocusMap(rgba, width, height)` and `findFocusCrop(map, width, height, aspect)` expose the pure steps, which also run in Node. Package consumers import `@optimai/creative-agents/smart-crop`.
 
+### Vertical reframe
+
+`@optimai/creative-agents/reframe` turns a landscape clip into a 9:16, 4:5 or 1:1 one that follows the subject. It plans on small thumbnails, so a host samples the video (ten frames a second at 96 pixels wide is plenty), plans once and then draws every full frame with one `drawImage`.
+
+```js
+import { planReframe, reframeOutputSize, reframeWindowAt, drawReframedFrame } from '@optimai/creative-agents/reframe';
+
+// frames: [{ time, data, width, height }], RGBA thumbnails read from the video at 10 fps
+const plan = planReframe(frames, { aspect: '9:16', sourceWidth: video.videoWidth, sourceHeight: video.videoHeight });
+const size = reframeOutputSize(video.videoWidth, video.videoHeight, '9:16'); // { width: 608, height: 1080 } for 1080p
+canvas.width = size.width; canvas.height = size.height;
+drawReframedFrame(canvas.getContext('2d'), video, reframeWindowAt(plan, video.currentTime));
+```
+
+Each frame names a target on the axis the crop can slide along. An explicit `subject: { x, y }` wins, then the area-weighted centre of `faces` (boxes as fractions, from any detector you already run), then the [focus-aware crop](#focus-aware-cropping) of its pixels or `focus` map. Frames that say nothing hold the last target, and a shot that opens blank starts on its first subject.
+
+The camera is a small virtual operator. It holds still while the target stays inside a dead zone around the crop's centre (`deadZone`, 0.1 of the crop), follows through a One-Euro filter when the target leaves it (`minCutoff` 0.6 Hz, `beta` 12, see [landmark smoothing](#landmark-smoothing)), and never moves faster than `maxSpeed` (1.5 crop widths a second). A still subject therefore gives a perfectly still crop, even when detection wobbles by a few per cent.
+
+Hard cuts are found by comparing each thumbnail with the one before it ([`compareOutputs`](./host-integration.md#compare-two-results-with-a-beforeafter-slider)): a cut needs at least `cutChange` (0.25) of the pixels changed and the overall structure below `cutSimilarity` (0.5), so a camera pan over a busy scene is not a cut. Mark a frame `cut: true` or `cut: false` to override. At a cut the filter resets and the crop jumps to the new shot's subject on that frame, and `reframeWindowAt` never slides across it. `mode: 'hold'` keeps one crop per shot at the shot's median subject, for talking heads.
+
+The plan is frozen: `windows` (one `{ time, x, y, width, height, target, cut, shot }` per sample, fractions of the source), `cuts`, `shots`, `axis` (`x` for a wide source, `y` for a tall one, `null` when the aspects match) and `moving` (the share of steps in which the crop moved). `reframeOutputSize` gives even export sizes for video encoders, never upscaled, with the long side capped at `maxSide` (1920). Plans are limited to 18,000 samples (30 minutes at 10 fps).
+
 ### Pixel color grade
 
 Image Finish used to rely on the browser's canvas `filter`, which some browser versions lack, and there the presets silently did nothing. It now grades every pixel itself, in OKLab, so a finish looks the same in every browser and the same image, preset, intensity and seed always give identical bytes.
