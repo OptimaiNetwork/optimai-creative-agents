@@ -46,7 +46,11 @@ test('byte caps and needs match each engine and workspace', () => {
   assert.ok(byKind('vision').every((policy) => policy.minFiles === 1 && policy.maxBytes === VISION_LIMITS.inputBytes && policy.needs.includes('wasm')));
   assert.ok(byKind('camera').every((policy) => policy.maxBytes === CAMERA_LIMITS.imageBytes && policy.minFiles === 0 && policy.optional.includes('camera') && !policy.needs.includes('camera')));
   assert.ok(byKind('3d').every((policy) => policy.maxBytes === AGENT_3D_LIMITS.bytes && policy.accept.includes('.glb') && policy.needs.includes('webgl')));
-  assert.ok(byKind('frame').every((policy) => policy.maxBytes === FRAME_SCULPTURE_LIMITS.bytes && /video\/mp4/.test(policy.accept) && /image\/png/.test(policy.accept)));
+  assert.ok(byKind('frame').every((policy) => policy.maxBytes === FRAME_SCULPTURE_LIMITS.bytes && /video\/mp4/.test(policy.accept)));
+  // The sculpture takes a still too; a reframe needs motion, plays its sound in the export and needs no WebGL.
+  assert.match(getAgentInputPolicy('frame-sculpture').accept, /image\/png/);
+  const reframe = getAgentInputPolicy('vertical-reframe');
+  assert.doesNotMatch(reframe.accept, /image/); assert.deepEqual(reframe.needs, ['canvas']); assert.deepEqual(reframe.optional, ['web-audio', 'media-recorder']);
   assert.ok(byKind('music').every((policy) => policy.minFiles === 1 && policy.accept.startsWith('audio/') && policy.needs.includes('web-audio')));
   // Writing can fall back to a local Ollama runtime, so WebGPU never blocks it.
   assert.ok(byKind('writing').every((policy) => policy.maxFiles === 0 && policy.needs.length === 0 && policy.optional.includes('webgpu')));
@@ -55,6 +59,6 @@ test('byte caps and needs match each engine and workspace', () => {
 test('onDevice is false only where a host production step follows', () => {
   const off = AGENT_CATALOG.filter((agent) => !getAgentInputPolicy(agent.id).onDevice).map((agent) => getAgentWorkspace(agent.id).kind);
   assert.deepEqual([...new Set(off)].sort(), ['sketch', 'workflow']);
-  assert.equal(AGENT_CATALOG.filter((agent) => getAgentInputPolicy(agent.id).onDevice).length, 26);
+  assert.equal(AGENT_CATALOG.filter((agent) => getAgentInputPolicy(agent.id).onDevice).length, 27);
   assert.ok(byKind('workflow').every((policy) => policy.minFiles === 0 && policy.maxFiles === 1 && policy.needs.length === 0));
 });

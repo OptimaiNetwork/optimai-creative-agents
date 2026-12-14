@@ -104,9 +104,30 @@ Each frame names a target on the axis the crop can slide along. An explicit `sub
 
 The camera is a small virtual operator. It holds still while the target stays inside a dead zone around the crop's centre (`deadZone`, 0.1 of the crop), follows through a One-Euro filter when the target leaves it (`minCutoff` 0.6 Hz, `beta` 12, see [landmark smoothing](#landmark-smoothing)), and never moves faster than `maxSpeed` (1.5 crop widths a second). A still subject therefore gives a perfectly still crop, even when detection wobbles by a few per cent.
 
-Hard cuts are found by comparing each thumbnail with the one before it ([`compareOutputs`](./host-integration.md#compare-two-results-with-a-beforeafter-slider)): a cut needs at least `cutChange` (0.25) of the pixels changed and the overall structure below `cutSimilarity` (0.5), so a camera pan over a busy scene is not a cut. Mark a frame `cut: true` or `cut: false` to override. At a cut the filter resets and the crop jumps to the new shot's subject on that frame, and `reframeWindowAt` never slides across it. `mode: 'hold'` keeps one crop per shot at the shot's median subject, for talking heads.
+Hard cuts are found by comparing each thumbnail with the one before it ([`compareOutputs`](./host-integration.md#compare-two-results-with-a-beforeafter-slider)): a cut needs at least `cutChange` (0.25) of the pixels changed, the overall structure below `cutSimilarity` (0.5), and that structure at least `cutContrast` (0.3) below the median of the two pairs either side. Fast motion lowers every pair around it, while a cut is a sudden outlier, so a camera pan or a fast drone shot is not a cut. On real footage sampled five times a second, a fast drone shot's pairs fell to 0.43 while a true cut fell to −0.15. Mark a frame `cut: true` or `cut: false` to override. At a cut the filter resets and the crop jumps to the new shot's subject on that frame, and `reframeWindowAt` never slides across it. `mode: 'hold'` keeps one crop per shot at the shot's median subject, for talking heads.
 
 The plan is frozen: `windows` (one `{ time, x, y, width, height, target, cut, shot }` per sample, fractions of the source), `cuts`, `shots`, `axis` (`x` for a wide source, `y` for a tall one, `null` when the aspects match) and `moving` (the share of steps in which the crop moved). `reframeOutputSize` gives even export sizes for video encoders, never upscaled, with the long side capped at `maxSide` (1920). Plans are limited to 18,000 samples (30 minutes at 10 fps).
+
+In a browser, `planVideoReframe(video, { aspect, mode, signal, onProgress })` does the sampling for you: it seeks a loaded `<video>` five times a second (at most 600 samples, so longer clips are sampled less often; clips up to five minutes), reads a 96-pixel thumbnail at each and plans with the video's real size. `reframeRecipeSettings(values)` maps the Vertical Reframe template's `aspect` and `framing` ("follow the subject" or "hold the centre") to plan options.
+
+```js
+import { planVideoReframe, drawReframeComparison, reframeWindowAt, createReframeRenderer, prepareReframeExport, reframeOutputSize } from '@optimai/creative-agents/reframe';
+import { decodeMediaAudio, exportCanvasVideo } from '@optimai/creative-agents/video-export';
+
+const plan = await planVideoReframe(video, { aspect: '9:16', mode: 'follow', signal });
+// Preview: the source with the crop outlined and the outside dimmed, the vertical result beside it.
+drawReframeComparison(preview.getContext('2d'), video, reframeWindowAt(plan, video.currentTime));
+// Export: the source sound comes along only where this browser's export path can carry it.
+const size = reframeOutputSize(video.videoWidth, video.videoHeight, '9:16');
+const out = Object.assign(document.createElement('canvas'), size);
+const ready = await prepareReframeExport({ ...size, fps: 30, audio: await decodeMediaAudio(file), mediabunny });
+const renderer = createReframeRenderer({ plan, video, context: out.getContext('2d'), fps: 30, live: ready.live });
+try { await exportCanvasVideo({ probe: ready.probe, mediabunny, canvas: out, frames: Math.round(video.duration * 30), fps: 30, audio: ready.audio, render: renderer.render, signal }); }
+finally { renderer.close(); }
+// ready.note says, in plain words, whether the original sound came along.
+```
+
+Frame-by-frame encoders (WebCodecs) seek to the middle of every frame, so the export is exact but slower than real time. The real-time recorder fallback (`live`) plays the video muted from the start and draws whatever frame is showing. `decodeMediaAudio` returns `null` for a clip with no sound the browser can decode, and `seekMedia` waits for a real `seeked` event.
 
 ### Pixel color grade
 

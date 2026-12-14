@@ -31,6 +31,10 @@ export declare function readMediaForExport(source: string | Response, options?: 
 export type ExportMedia = Pick<EventTarget, 'addEventListener' | 'removeEventListener'> & { readyState?: number; currentTime: number; seeking?: boolean; preload?: string; load?: () => void };
 export declare function waitMediaReady(media: ExportMedia, options?: { signal?: AbortSignal; timeoutMs?: number; timers?: ExportTimers }): Promise<void>;
 export declare function rewindMedia(media: ExportMedia, options?: { signal?: AbortSignal; timeoutMs?: number; timers?: ExportTimers }): Promise<void>;
+/** Seek to `time` seconds and wait for the real `seeked` event (rejects with code `seek-error` or `seek-timeout`). */
+export declare function seekMedia(media: ExportMedia, time: number, options?: { signal?: AbortSignal; timeoutMs?: number; timers?: ExportTimers }): Promise<void>;
+/** The file's sound as an AudioBuffer, or null when it has none this browser can decode. Nothing plays. */
+export declare function decodeMediaAudio(source: Blob, options?: { signal?: AbortSignal; maxBytes?: number; env?: { OfflineAudioContext?: unknown } }): Promise<AudioBuffer | null>;
 export declare function saveBlob(blob: Blob, filename: string, options?: { document?: Document; URL?: { createObjectURL(blob: Blob): string; revokeObjectURL(url: string): void }; revokeAfterMs?: number; timers?: ExportTimers }): void;
 
 /** The subset of the `mediabunny` module the SDK uses; pass the module itself (`await import('mediabunny')`). */

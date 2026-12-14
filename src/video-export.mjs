@@ -118,6 +118,32 @@ export const rewindMedia = (media, { signal, timeoutMs = VIDEO_EXPORT_LIMITS.see
   failCode: 'seek-error', failMessage: 'The media could not return to its beginning.', timeoutCode: 'seek-timeout', timeoutMessage: 'The media could not seek in time.',
 });
 
+/** Seek to `time` seconds and wait for the real `seeked` event; returns at once when the media is already there. */
+export const seekMedia = (media, time, { signal, timeoutMs = VIDEO_EXPORT_LIMITS.seekTimeoutMs, timers } = {}) => {
+  if (!Number.isFinite(time) || time < 0) return Promise.reject(new RangeError('Seek time must be a non-negative number of seconds.'));
+  return mediaWait(media, {
+    signal, timeoutMs, timers, ready: () => Math.abs(media.currentTime - time) < 1e-4 && !media.seeking && media.readyState >= 2, done: 'seeked', start: () => { media.currentTime = time; },
+    failCode: 'seek-error', failMessage: 'The media could not seek to that moment.', timeoutCode: 'seek-timeout', timeoutMessage: 'The media could not seek in time.',
+  });
+};
+
+/**
+ * The sound of a video or audio file as an `AudioBuffer` for an export soundtrack, or `null` when the file has no
+ * sound this browser can decode (a silent clip is not an error). Uses `OfflineAudioContext`, so nothing plays.
+ */
+export async function decodeMediaAudio(source, { signal, maxBytes = VIDEO_EXPORT_LIMITS.maximumInputBytes, env = globalThis } = {}) {
+  if (signal?.aborted) throw aborted();
+  if (!fn(env.OfflineAudioContext) || !fn(source?.arrayBuffer)) return null;
+  if (Number.isFinite(source.size) && source.size > maxBytes) throw fail('source-too-large', 'This file is larger than the export limit.');
+  const bytes = await source.arrayBuffer();
+  if (signal?.aborted) throw aborted();
+  try {
+    const audio = await new env.OfflineAudioContext(CHANNELS, 1, SAMPLE_RATE).decodeAudioData(bytes);
+    if (signal?.aborted) throw aborted();
+    return audio?.length > 0 && audio.duration > 0 ? audio : null;
+  } catch (cause) { if (cause?.name === 'AbortError') throw cause; return null; }
+}
+
 /** Offer a Blob as a download; the object URL is revoked after `revokeAfterMs`. */
 export function saveBlob(blob, filename, { document: doc = globalThis.document, URL: urls = globalThis.URL, revokeAfterMs = 30_000, timers } = {}) {
   const url = urls.createObjectURL(blob), link = doc.createElement('a');

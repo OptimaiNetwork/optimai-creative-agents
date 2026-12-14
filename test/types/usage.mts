@@ -28,7 +28,8 @@ import { createAssetEmbedder, siglipMatchChance, assetEmbedderPlan, type AssetEm
 import { drawSplatPreview, prepareSplatPreview, readSplatFile, renderSplats, splatBounds, splatOrbitCamera, writeSplatFile, SPLAT_VIEWS, type Splats } from '@optimai/creative-agents/splat';
 import { runCanvasLab } from '@optimai/creative-agents/canvas-lab';
 import { prepareCreativeAgentTask } from '@optimai/creative-agents/agent-runtime';
-import { drawReframedFrame, planReframe, reframeOutputSize, reframeWindowAt, type ReframePlan } from '@optimai/creative-agents/reframe';
+import { createReframeRenderer, drawReframeComparison, drawReframedFrame, planReframe, planVideoReframe, prepareReframeExport, reframeOutputSize, reframeRecipeSettings, reframeWindowAt, type ReframePlan } from '@optimai/creative-agents/reframe';
+import { decodeMediaAudio, seekMedia } from '@optimai/creative-agents/video-export';
 import { checkConstrainedSchema, maxJsonLength, writingFormat } from '@optimai/creative-agents/writing-schema';
 
 // Build and validate a recipe.
@@ -48,7 +49,7 @@ recipe.schemaVersion = '2.0';
 
 // Read the catalog.
 export const kinds: AgentExecutionKind[] = AGENT_CATALOG.map(agent => agent.executionKind);
-export const contract: '1.4' = AGENT_WORKSPACE_CONTRACT_VERSION;
+export const contract: '1.5' = AGENT_WORKSPACE_CONTRACT_VERSION;
 const workspace: AgentWorkspace | undefined = getAgentWorkspace('poster-lab');
 export const operation: string | undefined = workspace && workspace.kind !== 'workflow' ? workspace.operation : undefined;
 export const maxFiles: number = getAgentInputPolicy('poster-lab')?.maxFiles ?? 0;
@@ -193,4 +194,16 @@ export function reframe(ctx: CanvasRenderingContext2D, video: HTMLVideoElement, 
   planReframe([], { mode: 'zoom' });
   drawReframedFrame(ctx, video, reframeWindowAt(plan, video.currentTime));
   return reframeOutputSize(1920, 1080, '9:16').width + plan.shots;
+}
+export async function reframeVideo(file: File, video: HTMLVideoElement, preview: CanvasRenderingContext2D, out: CanvasRenderingContext2D, signal: AbortSignal): Promise<string> {
+  const settings = reframeRecipeSettings({ aspect: '4:5', framing: 'hold the centre' });
+  const plan = await planVideoReframe(video, { ...settings, signal, onProgress: event => void event.frame });
+  const { result } = drawReframeComparison(preview, video, reframeWindowAt(plan, 1.5), { box: '#ffffff' });
+  await seekMedia(video, 0, { signal });
+  const ready = await prepareReframeExport({ width: 608, height: 1080, audio: await decodeMediaAudio(file, { signal }) });
+  const renderer = createReframeRenderer({ plan, video, context: out, live: ready.live, signal });
+  await renderer.render(0, 0); renderer.close();
+  // @ts-expect-error framing is a recipe word, not a plan mode
+  reframeRecipeSettings({ framing: 1 });
+  return `${ready.note} ${result.width} ${ready.carried && ready.audio ? ready.audio.duration : 0}`;
 }

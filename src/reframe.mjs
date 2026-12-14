@@ -12,13 +12,18 @@
  * and never moves faster than `maxSpeed` crops a second. At a hard cut, found
  * with `compareOutputs` (or marked with `cut: true`), the filter resets and the
  * camera jumps to the new shot's target on that very frame.
+ *
+ * In the browser, `planVideoReframe` samples a playable `<video>` by seeking (small thumbnails, cancellable),
+ * `drawReframeComparison` shows the source with its moving crop beside the result, `createReframeRenderer` feeds
+ * `exportCanvasVideo`, and `prepareReframeExport` says honestly whether the source sound can come along.
  */
 import { computeFocusMap, findFocusCrop } from './smart-crop.mjs';
 import { compareOutputs } from './compare.mjs';
 import { createOneEuroFilter } from './landmark-filter.mjs';
+import { probeVideoExport, seekMedia } from './video-export.mjs';
 
 export const REFRAME_ASPECTS = Object.freeze({ '9:16': 9 / 16, '4:5': 4 / 5, '1:1': 1 });
-export const REFRAME_DEFAULTS = Object.freeze({ aspect: '9:16', mode: 'follow', deadZone: 0.1, maxSpeed: 1.5, minCutoff: 0.6, beta: 12, cutSimilarity: 0.5, cutChange: 0.25, fps: 10 });
+export const REFRAME_DEFAULTS = Object.freeze({ aspect: '9:16', mode: 'follow', deadZone: 0.1, maxSpeed: 1.5, minCutoff: 0.6, beta: 12, cutSimilarity: 0.5, cutChange: 0.25, cutContrast: 0.3, fps: 10 });
 export const REFRAME_LIMITS = Object.freeze({ maxFrames: 18_000, maxDeadZone: 0.45, maxSpeed: 20, compareSide: 64, maxOutputSide: 4096 });
 export const REFRAME_MODES = Object.freeze(['follow', 'hold']);
 
@@ -66,11 +71,21 @@ function frameTarget(frame, axis, shape) {
   return k === 'x' ? crop.x + crop.width / 2 : crop.y + crop.height / 2;
 }
 
-function isCut(previous, frame, options) {
-  if (frame.cut === true) return true;
-  if (frame.cut === false || !isPixels(previous) || !isPixels(frame)) return false;
+// How the picture changed from the previous sample, or null when there is nothing to compare.
+function pairChange(previous, frame) {
+  if (!isPixels(previous) || !isPixels(frame)) return null;
   const result = compareOutputs(previous, frame, { maxSide: REFRAME_LIMITS.compareSide });
-  return result.changed >= options.cutChange && result.overall.ssim < options.cutSimilarity;
+  return { changed: result.changed, ssim: result.overall.ssim };
+}
+const median = values => { const v = [...values].sort((a, b) => a - b), m = v.length >> 1; return v.length % 2 ? v[m] : (v[m - 1] + v[m]) / 2; };
+// A cut changes most pixels and loses the structure, and it drops well below its neighbours' similarity:
+// fast motion lowers every pair around it, a cut is a sudden outlier.
+function isCut(pairs, index, frame, options) {
+  if (frame.cut === true) return true;
+  const pair = pairs[index];
+  if (frame.cut === false || !pair || pair.changed < options.cutChange || pair.ssim >= options.cutSimilarity) return false;
+  const around = [index - 2, index - 1, index + 1, index + 2].map(at => pairs[at]?.ssim).filter(Number.isFinite);
+  return around.length < 2 || pair.ssim < median(around) - options.cutContrast;
 }
 
 /**
@@ -92,6 +107,7 @@ export function planReframe(frames, options = {}) {
     maxSpeed: num(options.maxSpeed, REFRAME_DEFAULTS.maxSpeed, 0.01, REFRAME_LIMITS.maxSpeed),
     cutSimilarity: num(options.cutSimilarity, REFRAME_DEFAULTS.cutSimilarity, 0, 1),
     cutChange: num(options.cutChange, REFRAME_DEFAULTS.cutChange, 0, 1),
+    cutContrast: num(options.cutContrast, REFRAME_DEFAULTS.cutContrast, 0, 2),
     fps: num(options.fps, REFRAME_DEFAULTS.fps, 0.1, 240),
   };
   const shape = cropShape(sourceWidth / sourceHeight, aspect), half = shape.size / 2;
@@ -99,13 +115,14 @@ export function planReframe(frames, options = {}) {
   const euro = createOneEuroFilter({ minCutoff: num(options.minCutoff, REFRAME_DEFAULTS.minCutoff, 0.01, 100), beta: num(options.beta, REFRAME_DEFAULTS.beta, 0, 1000), dCutoff: 1 });
 
   // Pass 1: times, raw targets (held over frames that say nothing) and shot boundaries.
+  const pairs = frames.map((frame, index) => index && frame?.cut === undefined ? pairChange(frames[index - 1], frame) : null);
   const rows = [];
   let lastTime = -Infinity, lastTarget = 0.5, shot = -1;
   for (let index = 0; index < frames.length; index++) {
     const frame = frames[index] ?? {};
     let time = Number.isFinite(frame.time) ? frame.time : index / settings.fps;
     if (!(time > lastTime)) time = lastTime + 1e-3; // Repeated or reordered times would stall the filter.
-    const cut = index === 0 || isCut(frames[index - 1], frame, settings);
+    const cut = index === 0 || isCut(pairs, index, frame ?? {}, settings);
     if (cut) { shot++; lastTarget = 0.5; }
     const found = shape.axis ? frameTarget(frame, shape.axis, shape) : null;
     if (found !== null) lastTarget = found;
@@ -197,4 +214,145 @@ export function drawReframedFrame(ctx, source, window, options = {}) {
   if (!(dWidth > 0) || !(dHeight > 0)) throw new RangeError('Give dWidth and dHeight, or a context with a sized canvas.');
   ctx.drawImage(source, sx, sy, sw, sh, dx, dy, dWidth, dHeight);
   return Object.freeze({ x: sx, y: sy, width: sw, height: sh });
+}
+
+/** Sampling defaults for `planVideoReframe`: 5 thumbnails a second, 96 px on the long side, at most 600 samples. */
+export const REFRAME_SAMPLING = Object.freeze({ fps: 5, maxSide: 96, maxFrames: 600, maxSeconds: 300 });
+/** Recipe choices for the Vertical Reframe template; `framing` maps to a plan `mode`. */
+export const REFRAME_FRAMING = Object.freeze({ 'follow the subject': 'follow', 'hold the centre': 'hold' });
+
+const canceled = () => new DOMException('Reframe canceled.', 'AbortError');
+// A video served without byte ranges reports seekable [0, 0] until fully cached; seeks then silently stay on frame 0.
+function assertSeekable(video, until) {
+  const ranges = video?.seekable;
+  if (!ranges || !Number.isInteger(ranges.length)) return;
+  if (ranges.length === 0 || ranges.end(ranges.length - 1) < until) throw new RangeError('This video cannot jump to other moments here (its server does not allow seeking). Open it from a file or a blob URL.');
+}
+const report = (onProgress, event) => { try { onProgress?.(event); } catch { /* A host callback never breaks a run. */ } };
+
+/** Plan settings from saved recipe values (`aspect`, `framing`); unknown or missing values fall back to the defaults. */
+export function reframeRecipeSettings(values = {}) {
+  const aspect = Object.hasOwn(REFRAME_ASPECTS, values?.aspect) ? values.aspect : REFRAME_DEFAULTS.aspect;
+  const mode = Object.hasOwn(REFRAME_FRAMING, values?.framing) ? REFRAME_FRAMING[values.framing] : REFRAME_MODES.includes(values?.mode) ? values.mode : REFRAME_DEFAULTS.mode;
+  return Object.freeze({ aspect, mode });
+}
+
+/**
+ * Times (seconds) to sample a clip of `duration`: `fps` a second, each in the middle of its interval, never more than
+ * `maxFrames` (longer clips are sampled less often), never at the very end where seeking can fail.
+ */
+export function reframeSampleTimes(duration, { fps = REFRAME_SAMPLING.fps, maxFrames = REFRAME_SAMPLING.maxFrames } = {}) {
+  if (!Number.isFinite(duration) || duration <= 0) throw new RangeError('Video duration must be a positive number of seconds.');
+  if (duration > REFRAME_SAMPLING.maxSeconds) throw new RangeError(`Reframe works on clips up to ${REFRAME_SAMPLING.maxSeconds} seconds.`);
+  const rate = num(fps, REFRAME_SAMPLING.fps, 0.5, 30), cap = Math.floor(num(maxFrames, REFRAME_SAMPLING.maxFrames, 1, REFRAME_LIMITS.maxFrames));
+  const count = Math.max(1, Math.min(cap, Math.ceil(duration * rate))), step = duration / count;
+  return Array.from({ length: count }, (_, index) => round(Math.min(Math.max(0, duration - 1e-3), (index + 0.5) * step)));
+}
+
+/**
+ * Seek a loaded `<video>` through `reframeSampleTimes` and read an RGBA thumbnail at each (long side `maxSide`), ready
+ * for `planReframe`. Progress: `{ stage: 'analyze', frame, frames, progress }`. Cancel with `signal` (AbortError).
+ * Throws a RangeError when the video cannot seek that far (a URL served without byte ranges), instead of planning on frame 0.
+ */
+export async function sampleReframeFrames(video, { fps, maxFrames, maxSide = REFRAME_SAMPLING.maxSide, signal, onProgress, canvas, timeoutMs } = {}) {
+  const width = video?.videoWidth, height = video?.videoHeight;
+  if (!(width > 0) || !(height > 0)) throw new RangeError('The video has no size yet; wait for its metadata.');
+  const times = reframeSampleTimes(video.duration, { fps, maxFrames });
+  assertSeekable(video, times.at(-1));
+  const scale = Math.min(1, num(maxSide, REFRAME_SAMPLING.maxSide, 16, 256) / Math.max(width, height));
+  const w = Math.max(1, Math.round(width * scale)), h = Math.max(1, Math.round(height * scale));
+  const surface = canvas ?? (typeof OffscreenCanvas === 'function' ? new OffscreenCanvas(w, h) : globalThis.document?.createElement('canvas'));
+  if (!surface) throw new TypeError('Pass a canvas: this environment has none.');
+  surface.width = w; surface.height = h;
+  const ctx = surface.getContext('2d', { willReadFrequently: true });
+  const frames = [];
+  for (let index = 0; index < times.length; index++) {
+    if (signal?.aborted) throw canceled();
+    await seekMedia(video, times[index], { signal, timeoutMs });
+    ctx.drawImage(video, 0, 0, w, h);
+    frames.push({ time: times[index], data: new Uint8ClampedArray(ctx.getImageData(0, 0, w, h).data), width: w, height: h });
+    report(onProgress, { stage: 'analyze', frame: index + 1, frames: times.length, progress: (index + 1) / times.length, message: 'Finding the subject' });
+  }
+  return frames;
+}
+
+/** Sample a loaded `<video>` and plan its reframe in one call (the plan's source is the video's real size). */
+export async function planVideoReframe(video, options = {}) {
+  const { fps, maxFrames, maxSide, signal, onProgress, canvas, timeoutMs, ...plan } = options;
+  const frames = await sampleReframeFrames(video, { fps, maxFrames, maxSide, signal, onProgress, canvas, timeoutMs });
+  if (signal?.aborted) throw canceled();
+  report(onProgress, { stage: 'plan', message: 'Planning the camera' });
+  return planReframe(frames, { ...plan, sourceWidth: video.videoWidth, sourceHeight: video.videoHeight });
+}
+
+/**
+ * The preview: `source` letterboxed on the left with everything outside the crop dimmed and the crop outlined, and
+ * the reframed result on the right, both inside `ctx`'s canvas. Returns the three rectangles in canvas pixels.
+ */
+export function drawReframeComparison(ctx, source, window, { background = '#0e1116', box = '#9fd3f0', dim = 0.6, padding, gap, lineWidth = 2, sourceWidth, sourceHeight } = {}) {
+  if (!ctx || typeof ctx.drawImage !== 'function' || !(ctx.canvas?.width > 0) || !(ctx.canvas?.height > 0)) throw new TypeError('drawReframeComparison needs a 2D context with a sized canvas.');
+  const width = sourceWidth ?? source?.videoWidth ?? source?.naturalWidth ?? source?.width, height = sourceHeight ?? source?.videoHeight ?? source?.naturalHeight ?? source?.height;
+  if (!(width > 0) || !(height > 0)) throw new RangeError('The source has no size yet; wait for its first frame.');
+  if (!window || ![window.x, window.y, window.width, window.height].every(Number.isFinite) || window.width <= 0 || window.height <= 0) throw new TypeError('Use a window from planReframe or reframeWindowAt.');
+  const W = ctx.canvas.width, H = ctx.canvas.height, pad = padding ?? Math.round(Math.min(W, H) * 0.05), space = gap ?? pad;
+  const cropAspect = (window.width * width) / (window.height * height), sourceAspect = width / height;
+  let rh = H - 2 * pad, rw = rh * cropAspect, lw = W - 2 * pad - space - rw, lh = lw / sourceAspect;
+  if (lh > H - 2 * pad) { lh = H - 2 * pad; lw = lh * sourceAspect; }
+  if (lw < 1) { lw = (W - 2 * pad - space) * 0.6; lh = lw / sourceAspect; rw = W - 2 * pad - space - lw; rh = rw / cropAspect; }
+  const left = (W - lw - space - rw) / 2, rect = (x, y, w, h) => Object.freeze({ x: Math.round(x), y: Math.round(y), width: Math.round(w), height: Math.round(h) });
+  const sourceRect = rect(left, (H - lh) / 2, lw, lh), resultRect = rect(left + lw + space, (H - rh) / 2, rw, rh);
+  const cropRect = rect(sourceRect.x + window.x * sourceRect.width, sourceRect.y + window.y * sourceRect.height, window.width * sourceRect.width, window.height * sourceRect.height);
+  ctx.save?.();
+  ctx.fillStyle = background; ctx.fillRect(0, 0, W, H);
+  ctx.drawImage(source, 0, 0, width, height, sourceRect.x, sourceRect.y, sourceRect.width, sourceRect.height);
+  ctx.fillStyle = `rgba(0, 0, 0, ${clamp01(dim)})`;
+  const s = sourceRect, c = cropRect;
+  ctx.fillRect(s.x, s.y, s.width, c.y - s.y); ctx.fillRect(s.x, c.y + c.height, s.width, s.y + s.height - c.y - c.height);
+  ctx.fillRect(s.x, c.y, c.x - s.x, c.height); ctx.fillRect(c.x + c.width, c.y, s.x + s.width - c.x - c.width, c.height);
+  ctx.strokeStyle = box; ctx.lineWidth = lineWidth; ctx.strokeRect(c.x + lineWidth / 2, c.y + lineWidth / 2, c.width - lineWidth, c.height - lineWidth);
+  drawReframedFrame(ctx, source, window, { sourceWidth: width, sourceHeight: height, dx: resultRect.x, dy: resultRect.y, dWidth: resultRect.width, dHeight: resultRect.height });
+  ctx.restore?.();
+  return Object.freeze({ source: sourceRect, crop: cropRect, result: resultRect });
+}
+
+/**
+ * A `render(frame, seconds)` for `exportCanvasVideo` that draws `video` through `plan` onto `context`'s canvas.
+ * Frame-by-frame encoders seek to the middle of each frame. `live: true` (for the real-time recorder) plays the video
+ * muted from the start instead and draws whatever frame is showing. Call `close()` when the export ends.
+ */
+export function createReframeRenderer({ plan, video, context, fps = 30, live = false, signal, timeoutMs } = {}) {
+  if (!plan?.windows?.length) throw new TypeError('Use a plan from planReframe.');
+  if (!context || typeof context.drawImage !== 'function') throw new TypeError('createReframeRenderer needs a 2D canvas context.');
+  if (!(video?.duration > 0)) throw new RangeError('The video has no duration yet; wait for its metadata.');
+  const rate = num(fps, 30, 1, 120), end = Math.max(0, video.duration - 1e-3);
+  if (!live) assertSeekable(video, Math.min(end, video.duration - 0.5 / rate));
+  let playing = false;
+  return Object.freeze({
+    async render(frame, seconds) {
+      if (signal?.aborted) throw canceled();
+      if (live) {
+        if (!playing) { await seekMedia(video, 0, { signal, timeoutMs }); video.muted = true; await video.play(); playing = true; }
+        drawReframedFrame(context, video, reframeWindowAt(plan, video.currentTime));
+        return;
+      }
+      const time = Math.min(end, (Number.isFinite(seconds) ? seconds : frame / rate) + 0.5 / rate);
+      await seekMedia(video, time, { signal, timeoutMs });
+      drawReframedFrame(context, video, reframeWindowAt(plan, time));
+    },
+    close() { if (playing) { try { video.pause(); } catch { /* Already gone. */ } playing = false; } },
+  });
+}
+
+/**
+ * Pick the export path for a reframe and say honestly whether the source sound comes along. `audio` is the decoded
+ * source sound (`decodeMediaAudio`) or null. Probes with sound first and, if nothing here can carry it, without.
+ * Returns `{ probe, audio (pass to exportCanvasVideo, or undefined), carried, live (use createReframeRenderer live), note }`.
+ */
+export async function prepareReframeExport({ width, height, fps = 30, audio = null, mediabunny, env = globalThis } = {}) {
+  const silent = async note => { const probe = await probeVideoExport({ width, height, fps, audio: false, mediabunny, env }); return Object.freeze({ probe, audio: undefined, carried: false, live: probe.engine === 'recorder', note }); };
+  if (!audio) return silent('Your clip has no sound this browser can read, so the vertical video is silent.');
+  const probe = await probeVideoExport({ width, height, fps, audio: true, mediabunny, env });
+  const carried = probe.engine === 'webcodecs' ? !!probe.audioCodec : probe.engine === 'recorder' && typeof env.AudioContext === 'function';
+  if (carried) return Object.freeze({ probe, audio, carried, live: probe.engine === 'recorder', note: 'Your original sound comes along.' });
+  return silent('This browser can’t add sound to this export, so the vertical video is silent. Your original file keeps its sound.');
 }
