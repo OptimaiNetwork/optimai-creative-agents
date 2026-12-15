@@ -671,7 +671,31 @@ Declared in `src/camera-renderer.d.mts`, implemented in `src/camera-renderer.mjs
 ```ts
 import type { AvatarLook, CameraEffect, FaceFrame, FaceRig } from './camera-runtime.mjs';
 export declare function drawCameraSource(ctx: CanvasRenderingContext2D, source: CanvasImageSource, sourceWidth: number, sourceHeight: number, width: number, height: number, mirror: boolean): void;
-export declare function drawCameraEffect(ctx: CanvasRenderingContext2D, source: HTMLCanvasElement, effect: CameraEffect, strength: number, mirror: boolean, seconds: number): void;
+import type { CubeLut } from './lut.mjs';
+import type { GpuPixelProcessor } from './gpu-pixels.mjs';
+/** The looks that change the camera's own colours (no CSS `ctx.filter`, so they look the same in every browser). */
+export declare const CAMERA_LOOK_EFFECTS: readonly ['film', 'neon', 'duotone'];
+/** CPU looks run on a frame of at most this many pixels (640 × 360) and are drawn back scaled. */
+export declare const CAMERA_LOOK_BUDGET: number;
+/** The look's colour steps at `strength` (0–1): sRGB 3×4 matrices (row-major, offsets last), clamped after each, as the CSS filters were. */
+export declare function cameraLookSteps(effect: CameraEffect, strength: number): readonly (readonly number[])[];
+/** Apply a look to RGBA pixels in place (alpha kept) and return them. */
+export declare function applyCameraLook<T extends Uint8ClampedArray | Uint8Array>(rgba: T, effect: CameraEffect, strength: number): T;
+/** The look baked into a LUT for `gpu-pixels` (strength rounded to 1/100, the last 8 cached); null when it changes nothing. */
+export declare function cameraLookLut(effect: CameraEffect, strength: number, options?: { size?: number }): CubeLut | null;
+/**
+ * Draw the source with an effect. Film, Neon and Duotone colour the pixels themselves (on a frame within `budget` pixels),
+ * or draw a `look` frame already coloured by `createCameraLookRenderer`; overlays follow.
+ */
+export declare function drawCameraEffect(ctx: CanvasRenderingContext2D, source: HTMLCanvasElement, effect: CameraEffect, strength: number, mirror: boolean, seconds: number, options?: { look?: CanvasImageSource | null; budget?: number }): void;
+export type CameraLookRenderer = Readonly<{
+  /** `webgpu` while the processor is on the graphics card, else `cpu`. */
+  readonly backend: 'webgpu' | 'cpu';
+  /** `drawCameraEffect`, with the look on the processor; resolves with where it ran. Keep one in flight. */
+  draw(ctx: CanvasRenderingContext2D, source: HTMLCanvasElement, effect: CameraEffect, strength: number, mirror: boolean, seconds: number, options?: { signal?: AbortSignal }): Promise<{ backend: 'webgpu' | 'cpu' }>;
+}>;
+/** Camera looks on a shared `gpu-pixels` processor (a LUT on the card), or the exact CPU path without one. */
+export declare function createCameraLookRenderer(options?: { pixels?: GpuPixelProcessor | null; budget?: number }): CameraLookRenderer;
 export declare function drawFaceHalo(ctx: CanvasRenderingContext2D, frame: FaceFrame | null, mirror: boolean, seconds: number, strength: number): void;
 /** Hosts inject their pinned Three module; the SDK does not fetch renderer code. */
 export declare function createCameraAvatar(canvas: HTMLCanvasElement, look: AvatarLook, options: { THREE: object }): { render(rig: FaceRig): void; dispose(): void };
@@ -3799,7 +3823,7 @@ stage.splatUp('z');                                              // which captur
 
 #### Camera effects and face-driven avatars
 
-`camera-runtime`, `camera-renderer`, `camera-tracking` and `camera-worker` are reusable public modules that import no Studio services. The host owns camera permission, selected media decoding, its render loop, snapshot/recording UI and any subsequent handoff. Basic clean/neon/prism/duotone/film canvas effects and the original avatar demo do not require a face-model download. Halo anchoring and face-driven avatar controls use a local Face Landmarker worker.
+`camera-runtime`, `camera-renderer`, `camera-tracking` and `camera-worker` are reusable public modules that import no Studio services. The host owns camera permission, selected media decoding, its render loop, snapshot/recording UI and any subsequent handoff. Basic clean/neon/prism/duotone/film canvas effects and the original avatar demo do not require a face-model download. Film, Neon and Duotone colour the pixels themselves (no `ctx.filter`): on the CPU within a 640×360 budget, or as a LUT on a shared `gpu-pixels` processor through `createCameraLookRenderer({ pixels })`; see [the camera guide](docs/CAMERA.md). Halo anchoring and face-driven avatar controls use a local Face Landmarker worker.
 
 ```js
 import { cameraRecipeSettings, createCameraLease, createFaceRigSmoother, faceRigAt } from './src/camera-runtime.mjs';
@@ -4557,6 +4581,8 @@ avatar.dispose();
 ```
 
 Avatars are original procedural characters. They animate geometry from bounded face coefficients and use no likeness texture. Matrix packing is column-major, matching MediaPipe's serialized MatrixData. Mirroring is applied to the visible output and rig, after unmirrored inference, so left/right face coefficients remain consistent. A missing live face releases the rig toward neutral after 500 ms. The One-Euro rig smoother keeps the avatar still while the head rests and lets turns and blinks through without the lag of a fixed moving average; see [landmark smoothing](docs/runtimes.md#landmark-smoothing).
+
+Film, Neon and Duotone colour the camera's own pixels instead of using CSS `ctx.filter`, which some browsers ignore, so each look is the same everywhere. `drawCameraEffect` runs them on the CPU on a frame of at most `CAMERA_LOOK_BUDGET` pixels (640×360, the tracking frame) and draws it back scaled; the math is the CSS filter matrices with a clamp after each step, within two levels of Chrome's own `ctx.filter`. To run them on the graphics card instead, share your `gpu-pixels` processor: `const looks = createCameraLookRenderer({ pixels })`, then `await looks.draw(ctx, input, effect, strength, mirror, seconds)` once per frame (one in flight). On WebGPU the look runs as a 33³ LUT (`cameraLookLut`) at full size; on the CPU it is the exact path. `applyCameraLook(rgba, effect, strength)` colours any pixels directly.
 
 To finish live frames with a grade, a film LUT or a print look, hand the stage canvas (or the `<video>`, or a WebCodecs `VideoFrame`) to a `gpu-pixels` processor once per frame: `await pixels.frame(stageCanvas, { target: shownCanvas, print: 'riso' })`. On WebGPU the frame goes from the source to the card to the canvas with no read-back, and without WebGPU the same call runs on the CPU. Keep one frame in flight, and if a frame rejects with `code: 'canvas-taken'`, swap in a new canvas. See [camera and video frames on the graphics card](docs/runtimes.md#camera-and-video-frames-on-the-graphics-card).
 

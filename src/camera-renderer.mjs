@@ -1,4 +1,84 @@
 import { coverCrop } from './camera-runtime.mjs';
+import { createLut } from './lut.mjs';
+
+/** The looks that change the camera's own colours; they used to be CSS `ctx.filter`s, which some browsers ignore. */
+export const CAMERA_LOOK_EFFECTS = Object.freeze(['film', 'neon', 'duotone']);
+/** CPU looks run on a frame of at most this many pixels (the 640×360 tracking frame) and are drawn back scaled. */
+export const CAMERA_LOOK_BUDGET = 640 * 360;
+// Filter Effects matrices (sRGB, row-major 3×4 with offsets); CSS clamps to 0–1 after every function.
+const sepia = a => { const b = 1 - a; return [.393 + .607 * b, .769 - .769 * b, .189 - .189 * b, 0, .349 - .349 * b, .686 + .314 * b, .168 - .168 * b, 0, .272 - .272 * b, .534 - .534 * b, .131 + .869 * b, 0]; };
+const saturate = s => [.213 + .787 * s, .715 - .715 * s, .072 - .072 * s, 0, .213 - .213 * s, .715 + .285 * s, .072 - .072 * s, 0, .213 - .213 * s, .715 - .715 * s, .072 + .928 * s, 0];
+const grayscale = a => { const b = 1 - a; return [.2126 + .7874 * b, .7152 - .7152 * b, .0722 - .0722 * b, 0, .2126 - .2126 * b, .7152 + .2848 * b, .0722 - .0722 * b, 0, .2126 - .2126 * b, .7152 - .7152 * b, .0722 + .9278 * b, 0]; };
+const contrast = c => [c, 0, 0, .5 - .5 * c, 0, c, 0, .5 - .5 * c, 0, 0, c, .5 - .5 * c];
+const unit = v => Math.max(0, Math.min(1, Number.isFinite(v) ? v : 0));
+
+/** The look's colour steps at `strength` (0–1): the same matrices as the CSS filters it replaces; empty for other effects or 0. */
+export function cameraLookSteps(effect, strength) {
+  const a = unit(strength);
+  if (!a || !CAMERA_LOOK_EFFECTS.includes(effect)) return Object.freeze([]);
+  const steps = effect === 'film' ? [sepia(a * .35), contrast(1 + a * .1), saturate(1 - a * .25)] : effect === 'neon' ? [saturate(1 + a * 1.4), contrast(1 + a * .18)] : [grayscale(a), contrast(1 + a * .1)];
+  return Object.freeze(steps.map(m => Object.freeze(m)));
+}
+function lookColor(steps, rgb) {
+  let [r, g, b] = rgb;
+  for (const m of steps) [r, g, b] = [unit(m[0] * r + m[1] * g + m[2] * b + m[3]), unit(m[4] * r + m[5] * g + m[6] * b + m[7]), unit(m[8] * r + m[9] * g + m[10] * b + m[11])];
+  return [r, g, b];
+}
+/** Apply a look to RGBA pixels in place (alpha kept) and return them; deterministic in every browser. */
+export function applyCameraLook(rgba, effect, strength) {
+  if (!(rgba instanceof Uint8ClampedArray || rgba instanceof Uint8Array) || rgba.length % 4) throw new TypeError('Pass RGBA pixels as a Uint8ClampedArray or Uint8Array.');
+  const steps = cameraLookSteps(effect, strength);
+  if (!steps.length) return rgba;
+  // Three steps unrolled into locals (an unused third step is the identity, a no-op inside 0–1): a 640×360 frame takes a few ms.
+  const [a, b, c = contrast(1)] = steps;
+  const [a0, a1, a2, a3, a4, a5, a6, a7, a8, a9, a10, a11] = a, [b0, b1, b2, b3, b4, b5, b6, b7, b8, b9, b10, b11] = b, [c0, c1, c2, c3, c4, c5, c6, c7, c8, c9, c10, c11] = c;
+  for (let i = 0, n = rgba.length; i < n; i += 4) {
+    const r0 = rgba[i] / 255, g0 = rgba[i + 1] / 255, k0 = rgba[i + 2] / 255;
+    let r = a0 * r0 + a1 * g0 + a2 * k0 + a3, g = a4 * r0 + a5 * g0 + a6 * k0 + a7, k = a8 * r0 + a9 * g0 + a10 * k0 + a11;
+    r = r < 0 ? 0 : r > 1 ? 1 : r; g = g < 0 ? 0 : g > 1 ? 1 : g; k = k < 0 ? 0 : k > 1 ? 1 : k;
+    let R = b0 * r + b1 * g + b2 * k + b3, G = b4 * r + b5 * g + b6 * k + b7, K = b8 * r + b9 * g + b10 * k + b11;
+    R = R < 0 ? 0 : R > 1 ? 1 : R; G = G < 0 ? 0 : G > 1 ? 1 : G; K = K < 0 ? 0 : K > 1 ? 1 : K;
+    r = c0 * R + c1 * G + c2 * K + c3; g = c4 * R + c5 * G + c6 * K + c7; k = c8 * R + c9 * G + c10 * K + c11;
+    rgba[i] = (r < 0 ? 0 : r > 1 ? 255 : r * 255) + .5 | 0; rgba[i + 1] = (g < 0 ? 0 : g > 1 ? 255 : g * 255) + .5 | 0; rgba[i + 2] = (k < 0 ? 0 : k > 1 ? 255 : k * 255) + .5 | 0;
+  }
+  return rgba;
+}
+const luts = new Map();
+/** The look baked into a LUT for `gpu-pixels` (strength rounded to 1/100; the last 8 are kept); null when it changes nothing. */
+export function cameraLookLut(effect, strength, { size = 33 } = {}) {
+  const a = Math.round(unit(strength) * 100) / 100, steps = cameraLookSteps(effect, a);
+  if (!steps.length) return null;
+  const key = `${effect}:${a}:${size}`;
+  let lut = luts.get(key);
+  if (!lut) { lut = createLut(rgb => lookColor(steps, rgb), { size, title: `Camera ${effect}` }); if (luts.size >= 8) luts.delete(luts.keys().next().value); }
+  else luts.delete(key);
+  luts.set(key, lut);
+  return lut;
+}
+const scratches = new WeakMap();
+function scratchFor(owner, width, height) {
+  let canvas = scratches.get(owner);
+  if (!canvas) {
+    canvas = typeof OffscreenCanvas === 'function' ? new OffscreenCanvas(width, height) : owner?.ownerDocument?.createElement?.('canvas') ?? globalThis.document?.createElement?.('canvas');
+    if (!canvas) return null;
+    scratches.set(owner, canvas);
+  }
+  if (canvas.width !== width) canvas.width = width;
+  if (canvas.height !== height) canvas.height = height;
+  return canvas;
+}
+// The look on the CPU: the cropped, mirrored source on a frame within `budget` pixels, coloured, then drawn back at full size.
+function drawLookOnCpu(ctx, source, effect, amount, mirror, budget) {
+  const { width, height } = ctx.canvas, scale = Math.min(1, Math.sqrt(budget / (width * height)));
+  const w = Math.max(1, Math.round(width * scale)), h = Math.max(1, Math.round(height * scale)), scratch = scratchFor(ctx.canvas, w, h);
+  const flat = scratch?.getContext('2d', { willReadFrequently: true });
+  const target = flat ?? ctx, tw = flat ? w : width, th = flat ? h : height;
+  drawCameraSource(target, source, source.width, source.height, tw, th, mirror);
+  const image = target.getImageData(0, 0, tw, th);
+  applyCameraLook(image.data, effect, amount);
+  target.putImageData(image, 0, 0);
+  if (flat) ctx.drawImage(scratch, 0, 0, width, height);
+}
 export function drawCameraSource(ctx, source, sourceWidth, sourceHeight, width, height, mirror) {
     const crop = coverCrop(sourceWidth, sourceHeight, width, height);
     ctx.save();
@@ -9,14 +89,14 @@ export function drawCameraSource(ctx, source, sourceWidth, sourceHeight, width, 
     ctx.drawImage(source, crop.x, crop.y, crop.width, crop.height);
     ctx.restore();
 }
-export function drawCameraEffect(ctx, source, effect, strength, mirror, seconds) {
+export function drawCameraEffect(ctx, source, effect, strength, mirror, seconds, { look = null, budget = CAMERA_LOOK_BUDGET } = {}) {
     const { width, height } = ctx.canvas;
     ctx.clearRect(0, 0, width, height);
     ctx.save();
     const amount = Math.max(0, Math.min(1, strength));
-    ctx.filter = effect === 'film' ? `sepia(${amount * .35}) contrast(${1 + amount * .1}) saturate(${1 - amount * .25})` : effect === 'neon' ? `saturate(${1 + amount * 1.4}) contrast(${1 + amount * .18})` : effect === 'duotone' ? `grayscale(${amount}) contrast(${1 + amount * .1})` : 'none';
-    drawCameraSource(ctx, source, source.width, source.height, width, height, mirror);
-    ctx.filter = 'none';
+    if (look) ctx.drawImage(look, 0, 0, width, height);
+    else if (cameraLookSteps(effect, amount).length) drawLookOnCpu(ctx, source, effect, amount, mirror, Number.isFinite(budget) && budget >= 1 ? budget : CAMERA_LOOK_BUDGET);
+    else drawCameraSource(ctx, source, source.width, source.height, width, height, mirror);
     if (effect === 'prism') {
         ctx.globalAlpha = amount * .2;
         ctx.globalCompositeOperation = 'screen';
@@ -54,6 +134,30 @@ export function drawCameraEffect(ctx, source, effect, strength, mirror, seconds)
         }
     }
     ctx.restore();
+}
+/**
+ * Camera looks through a `gpu-pixels` processor: on WebGPU the look runs as a LUT on the card at full size; on the CPU (no
+ * processor, or after a fallback) it is `drawCameraEffect`'s exact pixel path. Keep one `draw` in flight.
+ */
+export function createCameraLookRenderer({ pixels = null, budget = CAMERA_LOOK_BUDGET } = {}) {
+  let staged = null, out = null;
+  const make = () => typeof OffscreenCanvas === 'function' ? new OffscreenCanvas(1, 1) : globalThis.document?.createElement?.('canvas') ?? null;
+  return Object.freeze({
+    get backend() { return pixels?.backend === 'webgpu' ? 'webgpu' : 'cpu'; },
+    async draw(ctx, source, effect, strength, mirror, seconds, { signal } = {}) {
+      const lut = pixels?.backend === 'webgpu' ? cameraLookLut(effect, strength) : null;
+      staged ??= lut ? make() : null;
+      if (!lut || !staged) { drawCameraEffect(ctx, source, effect, strength, mirror, seconds, { budget }); return { backend: 'cpu' }; }
+      const { width, height } = ctx.canvas;
+      staged.width = width; staged.height = height;
+      drawCameraSource(staged.getContext('2d'), source, source.width, source.height, width, height, mirror);
+      // A 2D target keeps the result readable by drawImage on every browser.
+      if (!out) { out = make(); out.getContext('2d'); }
+      const result = await pixels.frame(staged, { target: out, lut, signal });
+      drawCameraEffect(ctx, source, effect, strength, mirror, seconds, { look: out });
+      return { backend: result.backend };
+    },
+  });
 }
 export function drawFaceHalo(ctx, frame, mirror, seconds, strength) {
     if (!frame?.found || frame.anchors.length < 2)

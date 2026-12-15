@@ -707,7 +707,7 @@ stage.splatUp('z');                                              // which captur
 
 ## Camera effects and face-driven avatars
 
-`camera-runtime`, `camera-renderer`, `camera-tracking` and `camera-worker` are reusable public modules that import no Studio services. The host owns camera permission, selected media decoding, its render loop, snapshot/recording UI and any subsequent handoff. Basic clean/neon/prism/duotone/film canvas effects and the original avatar demo do not require a face-model download. Halo anchoring and face-driven avatar controls use a local Face Landmarker worker.
+`camera-runtime`, `camera-renderer`, `camera-tracking` and `camera-worker` are reusable public modules that import no Studio services. The host owns camera permission, selected media decoding, its render loop, snapshot/recording UI and any subsequent handoff. Basic clean/neon/prism/duotone/film canvas effects and the original avatar demo do not require a face-model download. Film, Neon and Duotone colour the pixels themselves (no `ctx.filter`): on the CPU within a 640×360 budget, or as a LUT on a shared `gpu-pixels` processor through `createCameraLookRenderer({ pixels })`; see [the camera guide](./CAMERA.md). Halo anchoring and face-driven avatar controls use a local Face Landmarker worker.
 
 ```js
 import { cameraRecipeSettings, createCameraLease, createFaceRigSmoother, faceRigAt } from './src/camera-runtime.mjs';
