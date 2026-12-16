@@ -229,6 +229,16 @@
       "import": "./src/reframe.mjs",
       "default": "./src/reframe.mjs"
     },
+    "./batch": {
+      "types": "./src/batch.d.mts",
+      "import": "./src/batch.mjs",
+      "default": "./src/batch.mjs"
+    },
+    "./zip": {
+      "types": "./src/zip.d.mts",
+      "import": "./src/zip.mjs",
+      "default": "./src/zip.mjs"
+    },
     "./benchmark": {
       "types": "./src/benchmark.d.mts",
       "import": "./src/benchmark.mjs",

@@ -2275,6 +2275,78 @@ export declare function createReframeRenderer(options: { plan: ReframePlan; vide
 export declare function prepareReframeExport(options: { width: number; height: number; fps?: number; audio?: AudioBuffer | null; mediabunny?: MediabunnyLike | null; env?: object }): Promise<Readonly<{ probe: VideoExportPlan; audio: AudioBuffer | undefined; carried: boolean; live: boolean; note: string }>>;
 ```
 
+### `@optimai/creative-agents/batch`
+
+Declared in `src/batch.d.mts`, implemented in `src/batch.mjs`.
+
+```ts
+import type { ProgressEvent } from './progress.mjs';
+import type { RunRecord } from './run-record.mjs';
+import type { GpuPixelProcessor } from './gpu-pixels.mjs';
+import type { ZipOptions } from './zip.mjs';
+export { crc32, createStoreZip, storeZipBytes, zipNameProblem, ZIP_LIMITS, type ZipEntry, type ZipOptions } from './zip.mjs';
+
+export declare const BATCH_LIMITS: Readonly<{ files: 100; concurrency: 4 }>;
+export declare const BATCH_MANIFEST_VERSION: 1;
+export type BatchOperation = Readonly<{ kind: 'canvas-lab' | 'local'; operation: string }>;
+/** Portable recipe values, engine settings as a workspace holds them, or a v1 manifest. */
+export type BatchRecipeInput =
+  | { templateId: string; values?: Record<string, string | number> }
+  | { templateId: string; settings: Record<string, unknown> }
+  | { recipe: { templateId: string; values?: Record<string, string | number> } };
+export type BatchPlan = { templateId: string; kind: 'canvas-lab' | 'local'; operation: string; settings: Record<string, unknown> };
+/** What an engine call returns; any extra fields (ink, palette, print…) ride along in `output`. */
+export type BatchOutput = { blob: Blob; width: number; height: number; filename?: string; [key: string]: unknown };
+export type BatchResult<F = File> =
+  | Readonly<{ index: number; ok: true; file: F; output: BatchOutput; record: RunRecord; /** Unique, ordered: `03-holiday.png`. */ filename: string }>
+  | Readonly<{ index: number; ok: false; file: F; error: string; code: 'too-large' | 'unreadable' | 'failed' | string }>;
+export type BatchProgress = ProgressEvent & Readonly<{ done: number; failed: number; active: number; index?: number }>;
+export type RecipeBatch<F = File> = Readonly<{ templateId: string; settings: Record<string, unknown>; total: number; made: number; failed: number; results: readonly BatchResult<F>[] }>;
+export type RecipeBatchOptions<F = File> = {
+  /** Pictures drawn at once, 1–4. Default 2. */
+  concurrency?: number;
+  signal?: AbortSignal;
+  onProgress?: (event: BatchProgress) => void;
+  onResult?: (result: BatchResult<F>) => void;
+  /** Replaces the engine call, for a host that already owns one. */
+  run?: (file: F, settings: Record<string, unknown>, options: { signal?: AbortSignal; index: number }) => Promise<BatchOutput> | BatchOutput;
+  /** A `createGpuPixelProcessor` result for Image Finish and Print Shop. */
+  pixels?: GpuPixelProcessor | null;
+  sdkVersion?: string | null;
+  /** Digest each picture into its run record. Default true. */
+  digest?: boolean;
+};
+/** Where a template runs in a batch, or null when it is not made from one picture. */
+export declare function batchOperation(templateId: string): BatchOperation | null;
+export declare function batchRecipe(input: BatchRecipeInput): BatchPlan;
+/** Run one recipe over many pictures; one bad picture is reported in its result and the batch goes on. */
+export declare function runRecipeBatch<F = File>(recipe: BatchRecipeInput, files: readonly F[], options?: RecipeBatchOptions<F>): Promise<RecipeBatch<F>>;
+/** Every made picture plus `manifest.json` (run records and failures) in one store-only ZIP Blob. */
+export declare function createBatchZip(batch: RecipeBatch<unknown>, options?: ZipOptions & { folder?: string; sourceNames?: boolean; signal?: AbortSignal }): Promise<Blob>;
+```
+
+### `@optimai/creative-agents/zip`
+
+Declared in `src/zip.d.mts`, implemented in `src/zip.mjs`.
+
+```ts
+export declare const ZIP_LIMITS: Readonly<{ entries: 10000; bytes: number; name: 512 }>;
+/** One file in a ZIP: a safe relative path (UTF-8) and its bytes. */
+export type ZipEntry = { name: string; data: Blob | ArrayBuffer | ArrayBufferView | string };
+export type ZipOptions = {
+  /** One time for every entry (1980–2107). Default 1980-01-01 00:00, so the same entries give the same bytes. */
+  date?: Date;
+};
+/** CRC-32 (IEEE). Pass the previous result as `crc` to continue over another chunk. */
+export declare function crc32(bytes: Uint8Array, crc?: number): number;
+/** Null when `name` is a safe relative path inside an archive, otherwise why it is not. */
+export declare function zipNameProblem(name: unknown): string | null;
+/** A store-only ZIP of in-memory entries, synchronously. Blobs are refused here; use `createStoreZip`. */
+export declare function storeZipBytes(entries: readonly { name: string; data: ArrayBuffer | ArrayBufferView | string }[], options?: ZipOptions): Uint8Array;
+/** A store-only ZIP Blob (`application/zip`); Blob entries are read one at a time for their checksums. */
+export declare function createStoreZip(entries: readonly ZipEntry[], options?: ZipOptions & { signal?: AbortSignal }): Promise<Blob>;
+```
+
 ### `@optimai/creative-agents/benchmark`
 
 Declared in `src/benchmark.d.mts`, implemented in `src/benchmark.mjs`.
@@ -3516,6 +3588,30 @@ const imported = buildPalette(readAse(bytes).colors.map(color => color.hex)); //
 
 `paletteCss(palette, { prefix, selector })` names the variables and the rule they go in; `paletteJson`, `paletteAse` and `paletteGpl` write one format each. `readAse` reads `.ase` files up to 1 MB and 4,096 swatches and counts the swatches it cannot convert in `skipped`.
 
+##### One recipe, many pictures
+
+`@optimai/creative-agents/batch` runs one recipe over a folder of pictures. It works with any canvas template made from one picture (Image Finish, Mockup Maker, Print Shop, Palette Pull, Poster Lab, Glitch Cut, Letter Pose); blends, transitions and multi-picture layouts are refused. One bad picture is reported in its own result and the batch carries on; only cancelling stops it.
+
+```js
+import { runRecipeBatch, createBatchZip } from '@optimai/creative-agents/batch';
+import { saveBlob } from '@optimai/creative-agents/video-export';
+import { describeProgress } from '@optimai/creative-agents/progress';
+
+const controller = new AbortController();
+const batch = await runRecipeBatch({ templateId: 'print-shop', values: { look: 'riso', seed: 7 } }, [...input.files], {
+  concurrency: 2, signal: controller.signal,
+  onProgress: event => (status.textContent = describeProgress(event)), // "Rendering · 3 of 12"
+  onResult: result => result.ok || console.warn(result.file.name, result.error),
+});
+saveBlob(await createBatchZip(batch, { folder: 'print-shop' }), 'print-shop.zip');
+```
+
+The recipe is `{ templateId, values }` (portable values, checked like a saved recipe), `{ templateId, settings }` (engine settings exactly as a workspace holds them) or a v1 manifest. `concurrency` is 1–4 (default 2) and a batch holds at most 100 pictures. Results keep the order of the files, whatever order they finish in: `{ index, ok: true, output, record, filename }` or `{ index, ok: false, error, code }` with `code` `too-large`, `unreadable` or `failed`. Each `record` is the same run record a single run of that picture makes, so its hash matches the workspace's. `run` replaces the engine call for a host that already owns one; `pixels` passes a `gpu-pixels` processor through.
+
+`createBatchZip` saves every made picture (`01-holiday.png`, `02-holiday.png`: numbered, so names never collide) plus a `manifest.json` with each file's run record and each failure's reason. Source file names stay out of the manifest unless `sourceNames: true`.
+
+The ZIP writer is its own dependency-free subpath, `@optimai/creative-agents/zip`: `createStoreZip(entries)` returns a Blob and `storeZipBytes(entries)` a Uint8Array for servers and build scripts. Entries are stored, not compressed (pictures are compressed already), names are UTF-8 and must be relative paths without `..`, empty or duplicate parts, and every entry carries one fixed time (1980-01-01 unless `date` is given), so the same entries always give the same bytes. There is no ZIP64: at most 10,000 entries and 2 GiB. `crc32(bytes, previous)` is exported too.
+
 ##### Tier-0 verification
 
 Before paying a model to judge a draft, an agent can reject the obviously broken ones locally. `@optimai/creative-agents/verify` provides deterministic checks with no model, network or dependency. They run in Node and the browser in milliseconds:
@@ -4224,6 +4320,7 @@ A broader host can add these reviewed runtime adapters:
 | Search by meaning | `asset-embedder` → `createAssetEmbedder`, `assetEmbedderPlan`, `isAssetEmbedderCached`, `siglipMatchChance`, `SIGLIP_MODEL` | SigLIP base (Apache-2.0) image and text embeddings on the optional `onnxruntime-web@1.31.1` peer, pinned and verified, downloaded per half only when asked (168 MB with WebGPU, 213 MB without), for `createAssetIndex` |
 | Video export | `video-export` → `probeVideoExport`, `exportCanvasVideo`, `encodeCanvasVideo`, `recordCanvasVideo`, `chooseRecorderType`, `readMediaForExport`, `waitMediaReady`, `rewindMedia`, `waitForExportSetup`, `videoExportFilename`, `saveBlob` | MP4 or WebM from a canvas: frame by frame through WebCodecs with the optional `mediabunny` peer, or a real-time MediaRecorder fallback with bounded input, a real rewind and cancellable setup; errors carry a stable `code` |
 | Run records | `run-record` → `createRunRecord`, `digestInputs`, `parseRunRecord`, `createRunHistory`, `runRecipeValues`, `encodeRecipeLink`, `decodeRecipeLink`; `canvas-lab` → `canvasLabRecipeValues` | A stable hash per result over template, settings, seed, SDK version and an input digest; tamper-checked JSON; a de-duplicated run list; settings back to recipe values for Remix; remix links; Node and browser |
+| Batches and ZIPs | `batch` → `runRecipeBatch`, `createBatchZip`, `batchRecipe`, `batchOperation`; `zip` → `createStoreZip`, `storeZipBytes`, `crc32`, `zipNameProblem` | One recipe over up to 100 pictures, two to four at a time, with per-picture results and run records; a store-only, deterministic ZIP with a manifest; Node and browser. See [one recipe, many pictures](docs/runtimes.md#one-recipe-many-pictures) |
 | Settings forms | `form-schema` → `getAgentFormSchema`, `listFormFields`, `getAgentFieldRoles`, `plainFormSchema` | JSON Schema 2020-12 per template with control, step, group and role hints; one source for builders, docs, MCP and host gates; Node and browser |
 | Capability probe | `capabilities` → `probeCreativeCapabilities`, `detectCreativeCapabilities`, `assessAgentCapabilities`, `modelSetupEnvironment` | What this browser and device can run (WebGPU adapter, WebGL, WebCodecs, OffscreenCanvas, `ctx.filter`, camera, memory, Save-Data) and the card words for each template, without asking for any permission; browser, testable in Node |
 | Accessible motion and alt text | `accessibility` → `createMotionPreference`, `reducedMotionSettings`, `getAgentMotion`, `measureFlashes`, `frameLuminance`, `createFlashLimiter`, `describeAgentOutput`, `colorName` | One reduced-motion source with an in-app override for the 3D and frame sculpture stages, each agent's reduced variant, the WCAG 2.3.1 flash limiter and a flash meter for rendered frames, and alt text for any export written from its settings; Node and browser |

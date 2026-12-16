@@ -400,6 +400,30 @@ const imported = buildPalette(readAse(bytes).colors.map(color => color.hex)); //
 
 `paletteCss(palette, { prefix, selector })` names the variables and the rule they go in; `paletteJson`, `paletteAse` and `paletteGpl` write one format each. `readAse` reads `.ase` files up to 1 MB and 4,096 swatches and counts the swatches it cannot convert in `skipped`.
 
+### One recipe, many pictures
+
+`@optimai/creative-agents/batch` runs one recipe over a folder of pictures. It works with any canvas template made from one picture (Image Finish, Mockup Maker, Print Shop, Palette Pull, Poster Lab, Glitch Cut, Letter Pose); blends, transitions and multi-picture layouts are refused. One bad picture is reported in its own result and the batch carries on; only cancelling stops it.
+
+```js
+import { runRecipeBatch, createBatchZip } from '@optimai/creative-agents/batch';
+import { saveBlob } from '@optimai/creative-agents/video-export';
+import { describeProgress } from '@optimai/creative-agents/progress';
+
+const controller = new AbortController();
+const batch = await runRecipeBatch({ templateId: 'print-shop', values: { look: 'riso', seed: 7 } }, [...input.files], {
+  concurrency: 2, signal: controller.signal,
+  onProgress: event => (status.textContent = describeProgress(event)), // "Rendering · 3 of 12"
+  onResult: result => result.ok || console.warn(result.file.name, result.error),
+});
+saveBlob(await createBatchZip(batch, { folder: 'print-shop' }), 'print-shop.zip');
+```
+
+The recipe is `{ templateId, values }` (portable values, checked like a saved recipe), `{ templateId, settings }` (engine settings exactly as a workspace holds them) or a v1 manifest. `concurrency` is 1–4 (default 2) and a batch holds at most 100 pictures. Results keep the order of the files, whatever order they finish in: `{ index, ok: true, output, record, filename }` or `{ index, ok: false, error, code }` with `code` `too-large`, `unreadable` or `failed`. Each `record` is the same run record a single run of that picture makes, so its hash matches the workspace's. `run` replaces the engine call for a host that already owns one; `pixels` passes a `gpu-pixels` processor through.
+
+`createBatchZip` saves every made picture (`01-holiday.png`, `02-holiday.png`: numbered, so names never collide) plus a `manifest.json` with each file's run record and each failure's reason. Source file names stay out of the manifest unless `sourceNames: true`.
+
+The ZIP writer is its own dependency-free subpath, `@optimai/creative-agents/zip`: `createStoreZip(entries)` returns a Blob and `storeZipBytes(entries)` a Uint8Array for servers and build scripts. Entries are stored, not compressed (pictures are compressed already), names are UTF-8 and must be relative paths without `..`, empty or duplicate parts, and every entry carries one fixed time (1980-01-01 unless `date` is given), so the same entries always give the same bytes. There is no ZIP64: at most 10,000 entries and 2 GiB. `crc32(bytes, previous)` is exported too.
+
 ### Tier-0 verification
 
 Before paying a model to judge a draft, an agent can reject the obviously broken ones locally. `@optimai/creative-agents/verify` provides deterministic checks with no model, network or dependency. They run in Node and the browser in milliseconds:
