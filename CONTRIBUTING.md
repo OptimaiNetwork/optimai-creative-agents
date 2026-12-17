@@ -48,6 +48,34 @@ Do not include credentials, private prompts, user media, executable JavaScript, 
 
 Label capabilities accurately. A guided brief is not a renderer, and a still-image composition is not video generation. Describe remaining generation, editing or export steps. Do not imply affiliation with a reference product or promise catalog placement, featuring or rewards.
 
+## Add a look in 30 minutes
+
+A good first contribution: a new riso ink pair for Print Shop or a new film look for Image Finish. Both are data, so no new code path needs review, and [`test/looks.test.mjs`](./test/looks.test.mjs) checks every look in the tables automatically. Open a [New look](https://github.com/OptimaiNetwork/optimai-creative-agents/issues/new?template=new_look.yml) issue first if you want feedback on the colours.
+
+**A riso ink pair**
+
+1. Add it to `RISO_INKS` in `src/print.mjs`: a plain name such as `'green + gold'` and two lowercase `#rrggbb` inks. Use screen approximations of inks, not a trademarked colour name.
+2. Add the same name, in the same position, to the Print Shop `inks` select in `src/catalog.mjs`, and to the `RisoInkPair` type in `src/print.d.mts`.
+3. Run `node --test test/looks.test.mjs`. It checks that the two inks are clearly different, that the darker one reads at 3.5:1 or more on the paper, and that a photo prints in both inks with paper in the highlights. Each failure says which file to change.
+
+**A film look**
+
+1. Add it to `FILM_LOOKS` in `src/lut.mjs` with a lowercase, hyphenated key and a title. Start from the closest existing look and change the gains, split tone and curve.
+2. Add the key to the `FilmLook` type in `src/lut.d.mts` and to the `film` list in `runLocalTool`'s comment in `src/browser-runtime.d.mts`. Image Finish reads the table, so the look is accepted with no other change.
+3. Run `node --test test/looks.test.mjs`. It checks that the look keeps a grey ramp in order, keeps most of the tonal range and has its own title.
+
+**Then write one test of your own** in `test/looks.test.mjs` that pins what makes your look itself, so a later change can't flatten it. Copy this shape and change the colour and the check:
+
+```js
+test('green + gold keeps foliage green and highlights gold', () => {
+  const [green, gold] = RISO_INKS['green + gold'];
+  const [inkA, inkB] = separateDuotone([40, 140, 60], green, gold);
+  assert.ok(inkA > inkB, 'a leaf green takes more of the green ink');
+});
+```
+
+Finish with `npm test` and `npm run verify`, then add a line under `## Unreleased` in `CHANGELOG.md` that says what a creator can now make, for example "Print Shop can print in green and gold." Attach a before/after picture to the pull request: the [cookbook](./docs/cookbook.md#1-riso-poster-from-a-photo) shows how to run Print Shop on your own photo.
+
 ## New reviewed operations
 
 This second contribution track covers SDK and runtime source changes. These introduce behavior that every consuming host must review. Keep core APIs dependency-free ESM and update their matching TypeScript declarations. New JavaScript is shipped through reviewed source changes and a versioned SDK release; it cannot be uploaded through a recipe.

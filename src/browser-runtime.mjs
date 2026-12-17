@@ -1,5 +1,5 @@
 import { gradePixels, isIdentityGrade, resolveGrade } from './color-grade.mjs';
-import { applyLut, filmLut, parseCubeLut } from './lut.mjs';
+import { applyLut, FILM_LOOKS, filmLut, parseCubeLut } from './lut.mjs';
 import { analyzeImageColors, pickAccentColor, toOklab } from './color.mjs';
 import { analyzeImageFocus, focusCoverRect } from './smart-crop.mjs';
 import { chooseTitleInk, placeTextBlock, TEXT_POSITIONS } from './text-placement.mjs';
@@ -380,7 +380,7 @@ function lookValue(values) {
             cubeCache = { text: lut, lut: parseCubeLut(lut) };
         return cubeCache.lut;
     }
-    const film = optionValue(values, 'film', 'none', ['none', 'golden', 'teal-amber', 'matte']);
+    const film = optionValue(values, 'film', 'none', ['none', ...Object.keys(FILM_LOOKS)]);
     return film === 'none' ? null : filmLut(film);
 }
 /**

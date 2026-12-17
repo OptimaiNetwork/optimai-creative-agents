@@ -131,6 +131,8 @@ npm install --ignore-scripts --omit=optional /absolute/path/to/optimai-creative-
 
 Replace the path with your checkout, then import from `@optimai/creative-agents` or its exported runtime entry points. Install optional browser AI dependencies explicitly in the consuming host when needed.
 
+The [cookbook](./docs/cookbook.md) has eight short, tested recipes to copy: a riso poster from a photo, a beat-synced visualizer, a palette as CSS, a batch over a folder, a remix link, a vertical reframe, a splat still and a GPU grade with a CPU fallback.
+
 ## Explore the agents
 
 | [Poster Lab](./artwork/poster-lab.svg) | [Mockup Maker](./artwork/mockup-maker.svg) | [Story Seed](./artwork/story-seed.svg) |
@@ -166,7 +168,7 @@ Public source contributions happen through GitHub pull requests. Automated commu
 We welcome focused contributions: better recipes, original agent engines, practical examples, accessibility improvements, tests and clearer documentation. Show the output your change creates and how another builder can reproduce it.
 
 1. Fork the repository and create a branch.
-2. Follow the [recipe or engine contribution path](./CONTRIBUTING.md).
+2. Follow the [recipe or engine contribution path](./CONTRIBUTING.md), or [add a look in 30 minutes](./CONTRIBUTING.md#add-a-look-in-30-minutes).
 3. Run tests, validate your manifests and include a reproducible example.
 4. Open a pull request with the behavior, limitations and relevant checks.
 
@@ -177,6 +179,7 @@ Use [issues](https://github.com/OptimaiNetwork/optimai-creative-agents/issues) f
 | Guide | Purpose |
 | --- | --- |
 | [Quickstart](./docs/quickstart.md) | Scaffold and validate your first recipe, or start an app from a kit |
+| [Cookbook](./docs/cookbook.md) | Eight short recipes in code, each run by the tests |
 | [Agent catalog](./docs/catalog.md) | Choose a template and understand its real output |
 | [Runtimes and models](./docs/runtimes.md) | Canvas, browser AI, local Ollama and hardware requirements |
 | [Manifest and host integration](./docs/host-integration.md) | Validate recipes and dispatch reviewed capabilities |

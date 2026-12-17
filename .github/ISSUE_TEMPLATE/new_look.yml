@@ -1,0 +1,55 @@
+name: New look
+description: Propose a riso ink pair, a film look or another preset that creators would use.
+title: "New look: "
+labels: ["good first issue", "new look"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        A look is data, so it is a good first contribution. CONTRIBUTING.md ("Add a look in 30 minutes") lists the files to change, and `test/looks.test.mjs` checks every look automatically. Use your own pictures or ones you have the rights to share.
+  - type: dropdown
+    id: kind
+    attributes:
+      label: Kind of look
+      options:
+        - Riso ink pair (Print Shop)
+        - Film look (Image Finish)
+        - Something else (describe it below)
+    validations:
+      required: true
+  - type: input
+    id: name
+    attributes:
+      label: Name
+      description: Plain words, such as "green + gold" or "faded-summer". No product or trademarked colour names.
+    validations:
+      required: true
+  - type: textarea
+    id: values
+    attributes:
+      label: Colours or settings
+      description: For an ink pair, two `#rrggbb` inks. For a film look, the gains, split tone and curve, or the existing look you started from and what you changed.
+    validations:
+      required: true
+  - type: textarea
+    id: why
+    attributes:
+      label: What creators would make with it
+      description: The kind of picture it suits, and how it differs from the looks that already ship.
+    validations:
+      required: true
+  - type: textarea
+    id: preview
+    attributes:
+      label: Before and after
+      description: Optional. A picture of the same photo before and with the look.
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Before submitting
+      options:
+        - label: I searched existing issues for this look.
+          required: true
+        - label: Attached pictures are mine or I have the rights to share them.
+          required: true
+        - label: I would like to open the pull request myself.

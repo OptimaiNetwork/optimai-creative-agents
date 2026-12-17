@@ -10,6 +10,7 @@ Start with a **recipe** when an existing template already does the job. A recipe
 | --- | --- | --- |
 | Choose a capability | [Agent catalog](./catalog.md) | All 41 templates, their execution paths and actual outputs |
 | Create your first recipe | [Quickstart](./quickstart.md) | A validated manga-planning recipe and its prepared prompt, with no model required |
+| Copy working code for a common job | [Cookbook](./cookbook.md) | Eight tested recipes: riso poster, beat visualizer, palette CSS, batch ZIP, remix link, reframe, splat still, GPU grade |
 | Run a browser tool or add optional local AI | [Runtime guide](./runtimes.md) | The correct API, requirements and output for each runtime |
 | Try every canvas and vision agent in a browser | [Agent Playground](../examples/playground/README.md) | Forms built from the catalog, real runs, share links |
 | See what each operation costs on a device | [Benchmarks](./benchmarks.md) | A benchmark page and a published ms/op table |

@@ -192,6 +192,7 @@ export function buildLlmsTxt({ pkg, declarations, docs, contract = AGENT_WORKSPA
     '## Optional', '',
     `- [Full reference](llms-full.txt): every public declaration and guide inlined in one file, for agents that cannot follow links.`,
     `- [Recipe skill](${LLMS_SKILL}): step-by-step instructions an AI coding agent can load to build and verify a recipe.`,
+    '- [Cookbook](docs/cookbook.md): eight short recipes in code (riso poster, beat visualizer, palette CSS, batch ZIP, remix link, vertical reframe, splat still, GPU grade with CPU fallback), each run by the tests.',
     '- [Changelog](CHANGELOG.md): what each release lets builders and creators do.',
     '- [Contributing](CONTRIBUTING.md): how new reviewed operations, tests and docs are proposed.',
     '- [Manifest schema](schema/agent-manifest.schema.json): the strict v1 recipe format.', '',
