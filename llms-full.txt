@@ -1,6 +1,6 @@
 # OptimAI Creative Agents: full reference
 
-> Local-first browser AI, creative workflows and a community builder SDK. MIT-licensed JavaScript SDK, version 0.6.0, workspace contract 1.5, 41 reviewed agent templates. Node.js >=20 and modern browsers; no runtime dependencies. This file inlines every public declaration and guide; [llms.txt](llms.txt) is the short map.
+> Local-first browser AI, creative workflows and a community builder SDK. MIT-licensed JavaScript SDK, version 0.6.0, workspace contract 1.6, 42 reviewed agent templates. Node.js >=20 and modern browsers; no runtime dependencies. This file inlines every public declaration and guide; [llms.txt](llms.txt) is the short map.
 
 How to work with this SDK:
 
@@ -15,7 +15,7 @@ How to work with this SDK:
 - Canvas (12): `mockup-maker`, `image-finish`, `reference-blend`, `image-grid`, `print-shop`, `palette-pull`, `title-frame`, `pixel-layout`, `poster-lab`, `transition-lab`, `glitch-cut`, `letter-pose`
 - Browser vision (3): `select-and-replace`, `motion-pose`, `face-performance`
 - Writing (5): `cast-notes`, `style-brief`, `storyboard-builder`, `prompt-branches`, `story-seed`
-- Interactive (7): `music-reactive`, `frame-sculpture`, `vertical-reframe`, `camera-stage`, `model-turntable`, `scene-lighting`, `avatar-stage`
+- Interactive (8): `music-reactive`, `frame-sculpture`, `vertical-reframe`, `perfect-loop`, `camera-stage`, `model-turntable`, `scene-lighting`, `avatar-stage`
 - Guided (14): `sketch-to-scene`, `world-finder`, `shot-atlas`, `motion-finish`, `sketch-to-motion`, `dream-signal`, `frame-fit`, `rough-cut`, `rhythm-cut`, `frame-study`, `motion-tracker`, `depth-motion`, `scene-scout`, `scene-remix`
 
 ## Building a recipe
@@ -160,7 +160,7 @@ export type AgentWorkspace = (
   | { readonly kind: '3d'; readonly operation: 'scene' }
   | { readonly kind: 'camera'; readonly operation: 'effects' | 'avatar' }
   | { readonly kind: 'music'; readonly operation: 'reactive' }
-  | { readonly kind: 'frame'; readonly operation: 'sculpture' | 'reframe' }
+  | { readonly kind: 'frame'; readonly operation: 'sculpture' | 'reframe' | 'loop' }
   | { readonly kind: 'workflow' }
 ) & { readonly headline?: string };
 export interface ToolField {
@@ -206,7 +206,7 @@ export type AgentTemplate = ToolTemplate;
 export type AgentManifest = ToolManifest;
 export type AgentManifestValidation = ManifestValidation;
 export declare const MANIFEST_VERSION: '1.0';
-export declare const AGENT_WORKSPACE_CONTRACT_VERSION: '1.5';
+export declare const AGENT_WORKSPACE_CONTRACT_VERSION: '1.6';
 export declare const MAX_PROMPT_LENGTH: number;
 export declare const TOOL_CATALOG: readonly ToolTemplate[];
 export declare const AGENT_CATALOG: readonly AgentTemplate[];
@@ -2251,6 +2251,8 @@ export type ReframeSampleOptions = {
     canvas?: { width: number; height: number; getContext(type: '2d', options?: object): any };
     /** Per-seek timeout in milliseconds. */
     timeoutMs?: number;
+    /** Progress wording; default "Finding the subject". */
+    message?: string;
 };
 export type ReframeRect = Readonly<{ x: number; y: number; width: number; height: number }>;
 
@@ -2273,6 +2275,99 @@ export declare function drawReframeComparison(
 export declare function createReframeRenderer(options: { plan: ReframePlan; video: ReframeVideo; context: { canvas?: { width: number; height: number }; drawImage(...args: any[]): void }; fps?: number; live?: boolean; signal?: AbortSignal; timeoutMs?: number }): Readonly<{ render(frame: number, seconds: number): Promise<void>; close(): void }>;
 /** The export path for a reframe, the sound to pass on (or undefined) and a plain note saying whether it comes along. */
 export declare function prepareReframeExport(options: { width: number; height: number; fps?: number; audio?: AudioBuffer | null; mediabunny?: MediabunnyLike | null; env?: object }): Promise<Readonly<{ probe: VideoExportPlan; audio: AudioBuffer | undefined; carried: boolean; live: boolean; note: string }>>;
+```
+
+### `@optimai/creative-agents/loop`
+
+Declared in `src/loop.d.mts`, implemented in `src/loop.mjs`.
+
+```ts
+import type { ReframeSampleOptions, ReframeVideo } from './reframe.mjs';
+
+export type LoopCrossfade = 'auto' | 'always' | 'never';
+export declare const LOOP_DEFAULTS: Readonly<{ minSeconds: 1; maxSeconds: 6; fps: 10; cleanSeam: 0.9; maxCrossfade: 0.6; minCrossfade: 0.15; crossfade: 'auto'; motionWeight: 0.4; tieTolerance: 0.01 }>;
+export declare const LOOP_LIMITS: Readonly<{ maxFrames: 900; grid: 32; block: 4; maxSeconds: 60; maxCandidates: 5 }>;
+export declare const LOOP_CROSSFADES: readonly LoopCrossfade[];
+export declare const LOOP_LENGTHS: Readonly<{ short: readonly [number, number]; medium: readonly [number, number]; long: readonly [number, number] }>;
+export declare const LOOP_SEAMS: Readonly<{ 'crossfade when needed': 'auto'; 'always crossfade': 'always'; 'hard cut': 'never' }>;
+export declare const LOOP_SAMPLING: Readonly<{ fps: 10; maxSide: 48; maxFrames: 600; maxSeconds: 60 }>;
+export type LoopLength = keyof typeof LOOP_LENGTHS;
+export type LoopSeam = keyof typeof LOOP_SEAMS;
+
+/** One sampled RGBA thumbnail; every frame of a search has the same size. */
+export type LoopFrame = { time?: number; data: Uint8ClampedArray | Uint8Array | number[]; width: number; height: number };
+export type LoopOptions = {
+    /** Shortest loop in seconds. Default 1. */
+    minSeconds?: number;
+    /** Longest loop in seconds (at most 60). Default 6. */
+    maxSeconds?: number;
+    /** Sample rate for frames without `time`. Default 10. */
+    fps?: number;
+    /** 'auto' crossfades only a seam below `cleanSeam`; 'always' and 'never' force it. Default 'auto'. */
+    crossfade?: LoopCrossfade;
+    /** Seam score (0–1) that needs no crossfade. Default 0.9. */
+    cleanSeam?: number;
+    /** Longest crossfade in seconds (never more than a third of the loop). Default 0.6. */
+    maxCrossfade?: number;
+    /** Shortest crossfade in seconds. Default 0.15. */
+    minCrossfade?: number;
+    /** Share of the score from the neighbouring frames (motion continuity), 0–1. Default 0.4. */
+    motionWeight?: number;
+};
+export type LoopCandidate = Readonly<{ start: number; end: number; period: number; score: number; seam: number; motion: number }>;
+export type Loop = Readonly<{
+    /** Source seconds where the loop begins and where playback jumps back. */
+    start: number; end: number;
+    /** `end - start`. */
+    period: number;
+    /** Crossfade seconds; 0 when the seam is clean. */
+    crossfade: number;
+    /** Output seconds of one loop: `period - crossfade`. */
+    duration: number;
+    needsCrossfade: boolean;
+    /** Combined seam and motion score, 0–1. */
+    score: number; seam: number; motion: number;
+    startFrame: number; endFrame: number;
+    /** Score of simply repeating every sampled frame. */
+    wholeClip: number;
+    /** Mean seconds between samples. */
+    step: number;
+    candidates: readonly LoopCandidate[];
+}>;
+export type LoopFrameTimes = Readonly<{ time: number; a: number; b: number | null; mix: number; toSeam: number }>;
+type Context2D = { canvas?: { width: number; height: number }; drawImage(...args: any[]): void; globalAlpha?: number };
+type Drawable = CanvasImageSource | { videoWidth?: number; videoHeight?: number; width?: number; height?: number };
+type Rect = Readonly<{ x: number; y: number; width: number; height: number }>;
+
+/** Crossfade seconds a seam of `score` needs over a loop of `period` seconds (0 when clean). */
+export declare function loopCrossfadeFor(score: number, period: number, options?: Pick<LoopOptions, 'cleanSeam' | 'maxCrossfade' | 'minCrossfade' | 'crossfade'>): number;
+/** Score every in/out pair that fits the length window and return the best loop. */
+export declare function findLoop(frames: readonly LoopFrame[], options?: LoopOptions): Loop;
+/** Source times (and crossfade mix) for an output time, wrapped into the loop. */
+export declare function loopFrameAt(loop: Loop, time: number): LoopFrameTimes;
+/** Draw `a`, then `b` over it at `mix`, filling the canvas (cover) or fitting it (contain). */
+export declare function renderLoopFrame(
+    ctx: Context2D,
+    frame: { a: Drawable; b?: Drawable | null; mix?: number },
+    options?: { fit?: 'cover' | 'contain'; dx?: number; dy?: number; dWidth?: number; dHeight?: number; sourceWidth?: number; sourceHeight?: number },
+): Readonly<{ mix: number }>;
+/** The whole clip as a strip with the loop span, crossfade zones, seam line and playhead. */
+export declare function drawLoopTimeline(
+    ctx: Context2D & { fillRect(x: number, y: number, w: number, h: number): void; fillStyle: any; save?(): void; restore?(): void },
+    loop: Loop,
+    options?: { x?: number; y?: number; width?: number; height?: number; time?: number; sourceDuration?: number; track?: string; span?: string; blend?: string; seam?: string; head?: string },
+): Readonly<{ span: Rect; fadeIn: Rect | null; fadeOut: Rect | null; seamX: number; headX: number }>;
+/** findLoop options (`minSeconds`, `maxSeconds`, `crossfade`) from saved recipe values (`length`, `seam`). */
+export declare function loopRecipeSettings(values?: { length?: string; seam?: string; crossfade?: string }): Readonly<{ minSeconds: number; maxSeconds: number; crossfade: LoopCrossfade }>;
+/** One plain sentence about a loop: length, in and out points, seam match and crossfade. */
+export declare function describeLoop(loop: Loop): string;
+/** Sample a loaded video (10 thumbnails a second, 48 px) and find its loop. */
+export declare function planVideoLoop(video: ReframeVideo, options?: Omit<ReframeSampleOptions, 'message'> & LoopOptions): Promise<Loop>;
+/** A render(frame, seconds) for exportCanvasVideo that seeks the loop's source times; `frames` is the count to export. */
+export declare function createLoopRenderer(options: {
+    loop: Loop; video: ReframeVideo; context: Context2D; fps?: number; repeats?: number; fit?: 'cover' | 'contain';
+    scratch?: { width: number; height: number; getContext(type: '2d'): any }; signal?: AbortSignal; timeoutMs?: number;
+}): Readonly<{ frames: number; render(frame: number, seconds: number): Promise<void>; close(): void }>;
 ```
 
 ### `@optimai/creative-agents/batch`
@@ -2891,7 +2986,7 @@ Start with a **recipe** when an existing template already does the job. A recipe
 
 | Goal | Guide | What you will finish with |
 | --- | --- | --- |
-| Choose a capability | [Agent catalog](docs/catalog.md) | All 41 templates, their execution paths and actual outputs |
+| Choose a capability | [Agent catalog](docs/catalog.md) | All 42 templates, their execution paths and actual outputs |
 | Create your first recipe | [Quickstart](docs/quickstart.md) | A validated manga-planning recipe and its prepared prompt, with no model required |
 | Copy working code for a common job | [Cookbook](docs/cookbook.md) | Eight tested recipes: riso poster, beat visualizer, palette CSS, batch ZIP, remix link, reframe, splat still, GPU grade |
 | Run a browser tool or add optional local AI | [Runtime guide](docs/runtimes.md) | The correct API, requirements and output for each runtime |
@@ -2906,7 +3001,7 @@ Start with a **recipe** when an existing template already does the job. A recipe
 
 #### What runs today
 
-The catalog contains 41 reviewed templates: 12 canvas, 3 browser vision, 5 writing, 7 interactive (3D, camera, music and frames) and 14 guided entries (12 workflows and two sketches). Canvas tools export still-image PNGs. Vision, camera tracking and browser writing use the selected-agent setup policy: supported devices prepare reviewed models automatically; Data Saver and constrained connections offer manual setup; writing can also use an eligible model already installed in a local Ollama service. A guided workflow prepares a brief rather than generating its final media.
+The catalog contains 42 reviewed templates: 12 canvas, 3 browser vision, 5 writing, 8 interactive (3D, camera, music and frames) and 14 guided entries (12 workflows and two sketches). Canvas tools export still-image PNGs. Vision, camera tracking and browser writing use the selected-agent setup policy: supported devices prepare reviewed models automatically; Data Saver and constrained connections offer manual setup; writing can also use an eligible model already installed in a local Ollama service. A guided workflow prepares a brief rather than generating its final media.
 
 The core manifest, canvas and Ollama SDKs use no package dependencies. Browser writing, vision and 3D use pinned optional dependencies installed by the host. The real 3D scene, camera effects, face worker and avatar renderers are public modules shared with Studio. The package has no Studio account system, billing, project database or private asset library.
 
@@ -2939,7 +3034,7 @@ node --version
 npm run verify
 ```
 
-Verification should begin with `Validated 41 reviewed agent templates.` and list each template's actual capability. These commands run from the repository root throughout this guide. You do not need the Studio source repository. The package is not currently published to npm; `npm install @optimai/creative-agents` is not the onboarding path.
+Verification should begin with `Validated 42 reviewed agent templates.` and list each template's actual capability. These commands run from the repository root throughout this guide. You do not need the Studio source repository. The package is not currently published to npm; `npm install @optimai/creative-agents` is not the onboarding path.
 
 #### 2. Scaffold Cloud Companion
 
@@ -3073,7 +3168,7 @@ A recipe contribution reuses an existing runtime. A new renderer, model or opera
 
 ### Agent catalog
 
-Choose a template by the result its reviewed implementation produces. The current catalog has **41 templates: 12 canvas, 3 browser vision, 5 writing, 7 interactive and 14 guided entries**. Every template can prepare a prompt; execution uses the runtime listed below.
+Choose a template by the result its reviewed implementation produces. The current catalog has **42 templates: 12 canvas, 3 browser vision, 5 writing, 8 interactive and 14 guided entries**. Every template can prepare a prompt; execution uses the runtime listed below.
 
 These groups follow each template's versioned `workspace` descriptor. The SDK exposes `getAgentWorkspace(id)` for dispatch, `getAgentInputPolicy(id)` for file limits, accepted types and browser needs, and derives `CANVAS_LAB_AGENTS` from the same catalog. The two sketch workspaces include browser drawing before guided production; the other 12 guided templates prepare direction directly. Display categories and legacy `runtime` and `executionKind` metadata remain compatible with older recipes. Hosts maintain their own supported-operation allowlist as described in [host integration](docs/host-integration.md).
 
@@ -3134,7 +3229,7 @@ The runtimes validate structure and task-specific content, allow one bounded rep
 
 #### Interactive 3D, camera, avatars, music and frames
 
-These seven templates use shared public engines rather than preparing direction alone. A host owns the interface and its camera permission, recording, selected input and export actions. See the [interactive runtime guide](docs/runtimes.md#interactive-3d-scenes) and [runnable host example](examples/interactive/README.md).
+These eight templates use shared public engines rather than preparing direction alone. A host owns the interface and its camera permission, recording, selected input and export actions. See the [interactive runtime guide](docs/runtimes.md#interactive-3d-scenes) and [runnable host example](examples/interactive/README.md).
 
 | Agent | Template ID | Workspace | Actual result |
 | --- | --- | --- | --- |
@@ -3145,6 +3240,7 @@ These seven templates use shared public engines rather than preparing direction 
 | Sound Canvas | `music-reactive` | `music:reactive` | Four original looks driven by a selected song's analyser data; still PNG or host-recorded visualizer |
 | Frame Sculpture | `frame-sculpture` | `frame:sculpture` | Real frames sampled from a short local clip, arranged as an interactive 2.5D sculpture; PNG, turntable video and composition record |
 | Vertical Reframe | `vertical-reframe` | `frame:reframe` | A landscape clip reframed to 9:16, 4:5 or 1:1, following the subject (or holding one crop per shot) and cutting cleanly at shot changes; a source-and-crop preview beside the result, and an MP4/WebM export with the source sound where the browser can carry it |
+| Perfect Loop | `perfect-loop` | `frame:loop` | The stretch of a clip (short 0.8–3 s, medium 2–6 s or long 4–10 s) that repeats without a visible jump, scored on picture and motion; a crossfade only when the seam needs one, the seam marked on a timeline, and a silent MP4/WebM loop export |
 
 `scene3DRecipeSettings(id, values)` maps `demo`, `lighting`, `finish`, `view`, lens and exposure into actual engine settings. `cameraRecipeSettings(id, values)` maps effect, look, intensity and mirror controls. Neither recipe can provide a model URL, decoder, renderer script or worker path. Three.js is an optional pinned peer. Face tracking reuses the pinned, verified Face Landmarker in a local CPU worker; basic filters and the avatar demo work without a downloaded face model.
 
@@ -3183,7 +3279,7 @@ node --input-type=module -e 'import { getAgentTemplate } from "./src/index.mjs";
 
 Scaffold a recipe with a known template ID, then validate the resulting JSON. [Create your first recipe](docs/quickstart.md) walks through those steps. Unknown template IDs and settings are rejected; new capabilities require a reviewed source contribution following [CONTRIBUTING.md](CONTRIBUTING.md#new-reviewed-operations).
 
-The [MCP adapter](docs/mcp.md) exposes all 41 template names. It prepares recipes by default and supports explicit local Ollama execution for the five writers. Canvas and vision execute through a browser host. Sharing source or importing recipe JSON does not create a public catalog listing; see [release and review](docs/release-and-feature.md).
+The [MCP adapter](docs/mcp.md) exposes all 42 template names. It prepares recipes by default and supports explicit local Ollama execution for the five writers. Canvas and vision execute through a browser host. Sharing source or importing recipe JSON does not create a public catalog listing; see [release and review](docs/release-and-feature.md).
 
 <!-- docs/runtimes.md -->
 
@@ -3317,6 +3413,25 @@ finally { renderer.close(); }
 ```
 
 Frame-by-frame encoders (WebCodecs) seek to the middle of every frame, so the export is exact but slower than real time. The real-time recorder fallback (`live`) plays the video muted from the start and draws whatever frame is showing. `decodeMediaAudio` returns `null` for a clip with no sound the browser can decode, and `seekMedia` waits for a real `seeked` event.
+
+##### Perfect loop
+
+`@optimai/creative-agents/loop` finds the stretch of a clip that repeats without a visible jump. `findLoop(frames, { minSeconds, maxSeconds })` scores every in/out pair that fits the window on tiny luma thumbnails: the *seam* (SSIM-lite between the frame playback would show next and the loop's first frame) and *motion continuity* (the same score for the neighbours on both sides, so a pendulum at the same spot swinging the other way does not pass). Among near-equal pairs the shortest wins, so a periodic clip gives its true period, not a multiple. A seam scoring below `cleanSeam` (0.9) gets a crossfade that grows with the shortfall (0.15–0.6 s, never more than a third of the loop); `crossfade: 'always' | 'never'` forces it.
+
+```js
+import { planVideoLoop, loopFrameAt, renderLoopFrame, drawLoopTimeline, createLoopRenderer, describeLoop } from '@optimai/creative-agents/loop';
+import { exportCanvasVideo, probeVideoExport } from '@optimai/creative-agents/video-export';
+
+const loop = await planVideoLoop(video, { minSeconds: 2, maxSeconds: 6, signal }); // 10 thumbnails a second, 48 px
+describeLoop(loop); // "A 3.2 s loop from 1.4 s to 4.6 s: the seam matches 97%, so it repeats with a clean cut."
+const at = loopFrameAt(loop, seconds);          // { a, b, mix, toSeam }: source times for any output time
+renderLoopFrame(ctx, { a: video, b: partner, mix: at.mix }); // partner: a second element showing at.b
+drawLoopTimeline(ctx, loop, { y: 690, height: 12, time: seconds, sourceDuration: video.duration });
+const renderer = createLoopRenderer({ loop, video, context: out.getContext('2d'), fps: 30, repeats: 1 });
+await exportCanvasVideo({ probe: await probeVideoExport({ ...size, fps: 30, audio: false, mediabunny }), mediabunny, canvas: out, frames: renderer.frames, fps: 30, render: renderer.render, signal });
+```
+
+With a crossfade of `c` seconds the loop plays the source from `start + c` to `end` and blends its last `c` seconds into `start … start + c`, so the last output frame already shows the first: one loop lasts `duration = period − c`. The renderer seeks per frame (twice on a blended frame), so WebCodecs exports are frame-exact; the real-time recorder paces by the wall clock, so a slow seek can stretch a frame there. Loops are silent by design. `loopRecipeSettings(values)` maps the Perfect Loop template's `length` (short 0.8–3 s, medium 2–6 s, long 4–10 s) and `seam` choices. Searches take at most 900 samples and clips up to 60 seconds; 600 samples score in about 0.2 s in Node.
 
 ##### Pixel color grade
 
@@ -4254,7 +4369,7 @@ Treat recipe metadata, compiled prompts and model output as untrusted plain text
 
 #### Dispatch a reviewed operation
 
-Use the source catalog's versioned `workspace` descriptor to select an adapter your application already bundles. `getAgentWorkspace(id)` returns its `kind`, reviewed `operation` and optional presentation `headline`; `AGENT_WORKSPACE_CONTRACT_VERSION` is `1.5`; the v1 recipe schema remains unchanged. Template titles, descriptions, fields and artwork remain public presentation data. Legacy `executionKind` and `runtime` exports are retained for older consumers.
+Use the source catalog's versioned `workspace` descriptor to select an adapter your application already bundles. `getAgentWorkspace(id)` returns its `kind`, reviewed `operation` and optional presentation `headline`; `AGENT_WORKSPACE_CONTRACT_VERSION` is `1.6`; the v1 recipe schema remains unchanged. Template titles, descriptions, fields and artwork remain public presentation data. Legacy `executionKind` and `runtime` exports are retained for older consumers.
 
 ##### Input policy
 
@@ -4328,6 +4443,7 @@ A broader host can add these reviewed runtime adapters:
 | Card previews | `card-preview` → `renderAgentPreview`, `createPreviewPlayer`, `getAgentPreview` | A small deterministic looping animation per agent for gallery cards (shapes only, no text or images, nothing flashes); hover-to-play with a poster frame for reduced motion; Node, workers and the browser |
 | A/B compare | `compare` → `compareOutputs`, `compareImages`, `describeComparison`, `splitView`, `stepSplit` | How two results differ (share changed, PSNR, SSIM-lite structure, OKLab colour shift, changed region, optional diff heatmap) in numbers and plain words, plus the clip and keyboard steps for a before/after slider; Node and browser |
 | Vertical reframe | `reframe` → `planReframe`, `planVideoReframe`, `reframeWindowAt`, `drawReframedFrame`, `drawReframeComparison`, `createReframeRenderer`, `prepareReframeExport`, `reframeOutputSize`, `reframeRecipeSettings` | A smooth, cut-aware moving 9:16, 4:5 or 1:1 crop over sampled video thumbnails (focus map, faces or a subject point), with a dead zone, One-Euro smoothing, a speed cap and a hold-per-shot mode; Node and browser. See [vertical reframe](docs/runtimes.md#vertical-reframe) |
+| Perfect loop | `loop` → `findLoop`, `planVideoLoop`, `loopFrameAt`, `renderLoopFrame`, `drawLoopTimeline`, `createLoopRenderer`, `loopRecipeSettings`, `describeLoop`, `loopCrossfadeFor` | The in/out pair of a clip that repeats with the least visible jump (SSIM-lite seam plus motion continuity on 48 px thumbnails), its true period on a periodic clip, a crossfade only when the seam needs one, a timeline with the seam marked and a frame-exact renderer for `exportCanvasVideo`; Node and browser. See [perfect loop](docs/runtimes.md#perfect-loop) |
 | Progress | `progress` → `normalizeProgress`, `describeProgress`, `progressSteps`, `createProgressReporter`, `ENGINE_PROGRESS_STAGES` | One `{ stage, message, loaded, total, frame, frames, progress }` event from vision, writing, frame sampling and canvas runs, staged words for it and a stepper; Node and browser |
 | Model preparation | `model-setup` → `getModelSetupPolicy`, `createModelSetupController`, `describeModelSetup`, `formatBytes` | Automatic/manual/unsupported decision, one abortable setup state machine with byte progress, and readable sizes; host supplies the reviewed load and check calls |
 | Built-in browser writing | `builtin-writing-runtime` → `createBuiltinAgentRuntime`, `builtinSupport` | Validated written artifact from the browser's own language model (desktop Chrome or Edge); no dependency, worker or SDK download, and `status()` says whether it is ready, downloadable or unavailable ([guide](docs/runtimes.md#built-in-browser-writing)) |
@@ -4341,7 +4457,7 @@ Recipe fields and direct engine settings can differ. Use `canvasLabRecipeSetting
 
 #### Normalize portable interactive recipes
 
-`3d:scene`, `camera:effects` and `camera:avatar` (workspace contract 1.1), `music:reactive` and `frame:sculpture` (contract 1.2), the `canvas:print` (contract 1.3) and `canvas:palette` (contract 1.4) compositions, and `frame:reframe` (contract 1.5) are source-reviewed bindings. Keep these operations on the host allowlist; an untrusted recipe cannot add another binding. Studio consumes the same public engine modules through thin adapters. Its dialog layout, account state, asset picker, credits and production services remain private host code.
+`3d:scene`, `camera:effects` and `camera:avatar` (workspace contract 1.1), `music:reactive` and `frame:sculpture` (contract 1.2), the `canvas:print` (contract 1.3) and `canvas:palette` (contract 1.4) compositions, `frame:reframe` (contract 1.5) and `frame:loop` (contract 1.6) are source-reviewed bindings. Keep these operations on the host allowlist; an untrusted recipe cannot add another binding. Studio consumes the same public engine modules through thin adapters. Its dialog layout, account state, asset picker, credits and production services remain private host code.
 
 ```js
 import { getAgentWorkspace, validateAgentManifest } from './src/index.mjs';
@@ -4625,7 +4741,7 @@ Keep stable agent IDs and increment a recipe's `version` when releasing a revisi
 
 Unknown template IDs are rejected. JSON import cannot install a new capability; new source requires maintainer review and a host that bundles it. Follow [CONTRIBUTING.md](CONTRIBUTING.md#new-reviewed-operations) for source changes, including generated schemas, model/dependency licenses and hardware requirements.
 
-The `music/reactive` and `frame/sculpture` adapters are installed with workspace contract 1.2. Contract 1.3 adds the `print` canvas operation (Print Shop) and contract 1.4 the `palette` operation (Palette Pull); a host that bundles `canvas-lab` runs them through `runCanvasLab` like the other compositions. Contract 1.5 adds the `reframe` frame operation (Vertical Reframe): it takes one video (no stills, no WebGL) and runs on the `reframe` and `video-export` subpaths ([vertical reframe](docs/runtimes.md#vertical-reframe)). See [music and motion engines](docs/MUSIC-MOTION.md) for their host lifecycle and export contracts.
+The `music/reactive` and `frame/sculpture` adapters are installed with workspace contract 1.2. Contract 1.3 adds the `print` canvas operation (Print Shop) and contract 1.4 the `palette` operation (Palette Pull); a host that bundles `canvas-lab` runs them through `runCanvasLab` like the other compositions. Contract 1.5 adds the `reframe` frame operation (Vertical Reframe): it takes one video (no stills, no WebGL) and runs on the `reframe` and `video-export` subpaths ([vertical reframe](docs/runtimes.md#vertical-reframe)). Contract 1.6 adds the `loop` frame operation (Perfect Loop): one video, no WebGL, no sound, on the `loop` and `video-export` subpaths ([perfect loop](docs/runtimes.md#perfect-loop)). See [music and motion engines](docs/MUSIC-MOTION.md) for their host lifecycle and export contracts.
 
 <!-- docs/CAMERA.md -->
 
@@ -4690,7 +4806,7 @@ Camera and portrait pixels remain local. Model requests contact only the fixed o
 
 ### Music and motion engines
 
-Two browser engines extend the catalog in SDK 0.4.0 / workspace contract 1.2, and run unchanged on workspace contract 1.5. They use selected local media, have no cloud provider, and require no model download. The portable v1 manifest still carries only a declarative recipe. An application must install the matching reviewed adapter before it can run these workspaces.
+Two browser engines extend the catalog in SDK 0.4.0 / workspace contract 1.2, and run unchanged on workspace contract 1.6. They use selected local media, have no cloud provider, and require no model download. The portable v1 manifest still carries only a declarative recipe. An application must install the matching reviewed adapter before it can run these workspaces.
 
 #### Sound Canvas (`music-reactive`)
 
@@ -4809,7 +4925,7 @@ Three.js is an optional pinned peer. Hosts may supply their reviewed `THREE` and
 
 ### Connect the local MCP adapter
 
-The optional adapter exposes all 41 reviewed templates to an MCP client over local stdio. Calls prepare recipes by default. Five writing templates can also run an explicitly selected model already installed in a local Ollama service. Browser canvas, vision, 3D and camera execution use the browser SDK in a host application.
+The optional adapter exposes all 42 reviewed templates to an MCP client over local stdio. Calls prepare recipes by default. Five writing templates can also run an explicitly selected model already installed in a local Ollama service. Browser canvas, vision, 3D and camera execution use the browser SDK in a host application.
 
 The adapter implements the fixed protocol version **2025-11-25**. It does not provide a remote endpoint or install arbitrary community servers in OptimAI Studio.
 

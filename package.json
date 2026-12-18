@@ -229,6 +229,11 @@
       "import": "./src/reframe.mjs",
       "default": "./src/reframe.mjs"
     },
+    "./loop": {
+      "types": "./src/loop.d.mts",
+      "import": "./src/loop.mjs",
+      "default": "./src/loop.mjs"
+    },
     "./batch": {
       "types": "./src/batch.d.mts",
       "import": "./src/batch.mjs",

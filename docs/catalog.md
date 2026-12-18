@@ -1,6 +1,6 @@
 # Agent catalog
 
-Choose a template by the result its reviewed implementation produces. The current catalog has **41 templates: 12 canvas, 3 browser vision, 5 writing, 7 interactive and 14 guided entries**. Every template can prepare a prompt; execution uses the runtime listed below.
+Choose a template by the result its reviewed implementation produces. The current catalog has **42 templates: 12 canvas, 3 browser vision, 5 writing, 8 interactive and 14 guided entries**. Every template can prepare a prompt; execution uses the runtime listed below.
 
 These groups follow each template's versioned `workspace` descriptor. The SDK exposes `getAgentWorkspace(id)` for dispatch, `getAgentInputPolicy(id)` for file limits, accepted types and browser needs, and derives `CANVAS_LAB_AGENTS` from the same catalog. The two sketch workspaces include browser drawing before guided production; the other 12 guided templates prepare direction directly. Display categories and legacy `runtime` and `executionKind` metadata remain compatible with older recipes. Hosts maintain their own supported-operation allowlist as described in [host integration](./host-integration.md).
 
@@ -61,7 +61,7 @@ The runtimes validate structure and task-specific content, allow one bounded rep
 
 ## Interactive 3D, camera, avatars, music and frames
 
-These seven templates use shared public engines rather than preparing direction alone. A host owns the interface and its camera permission, recording, selected input and export actions. See the [interactive runtime guide](./runtimes.md#interactive-3d-scenes) and [runnable host example](../examples/interactive/README.md).
+These eight templates use shared public engines rather than preparing direction alone. A host owns the interface and its camera permission, recording, selected input and export actions. See the [interactive runtime guide](./runtimes.md#interactive-3d-scenes) and [runnable host example](../examples/interactive/README.md).
 
 | Agent | Template ID | Workspace | Actual result |
 | --- | --- | --- | --- |
@@ -72,6 +72,7 @@ These seven templates use shared public engines rather than preparing direction 
 | Sound Canvas | `music-reactive` | `music:reactive` | Four original looks driven by a selected song's analyser data; still PNG or host-recorded visualizer |
 | Frame Sculpture | `frame-sculpture` | `frame:sculpture` | Real frames sampled from a short local clip, arranged as an interactive 2.5D sculpture; PNG, turntable video and composition record |
 | Vertical Reframe | `vertical-reframe` | `frame:reframe` | A landscape clip reframed to 9:16, 4:5 or 1:1, following the subject (or holding one crop per shot) and cutting cleanly at shot changes; a source-and-crop preview beside the result, and an MP4/WebM export with the source sound where the browser can carry it |
+| Perfect Loop | `perfect-loop` | `frame:loop` | The stretch of a clip (short 0.8–3 s, medium 2–6 s or long 4–10 s) that repeats without a visible jump, scored on picture and motion; a crossfade only when the seam needs one, the seam marked on a timeline, and a silent MP4/WebM loop export |
 
 `scene3DRecipeSettings(id, values)` maps `demo`, `lighting`, `finish`, `view`, lens and exposure into actual engine settings. `cameraRecipeSettings(id, values)` maps effect, look, intensity and mirror controls. Neither recipe can provide a model URL, decoder, renderer script or worker path. Three.js is an optional pinned peer. Face tracking reuses the pinned, verified Face Landmarker in a local CPU worker; basic filters and the avatar demo work without a downloaded face model.
 
@@ -110,4 +111,4 @@ node --input-type=module -e 'import { getAgentTemplate } from "./src/index.mjs";
 
 Scaffold a recipe with a known template ID, then validate the resulting JSON. [Create your first recipe](./quickstart.md) walks through those steps. Unknown template IDs and settings are rejected; new capabilities require a reviewed source contribution following [CONTRIBUTING.md](../CONTRIBUTING.md#new-reviewed-operations).
 
-The [MCP adapter](./mcp.md) exposes all 41 template names. It prepares recipes by default and supports explicit local Ollama execution for the five writers. Canvas and vision execute through a browser host. Sharing source or importing recipe JSON does not create a public catalog listing; see [release and review](./release-and-feature.md).
+The [MCP adapter](./mcp.md) exposes all 42 template names. It prepares recipes by default and supports explicit local Ollama execution for the five writers. Canvas and vision execute through a browser host. Sharing source or importing recipe JSON does not create a public catalog listing; see [release and review](./release-and-feature.md).

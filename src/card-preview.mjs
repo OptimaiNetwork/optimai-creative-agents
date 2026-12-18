@@ -14,7 +14,7 @@ export const PREVIEW_LOOP_MS = 4800;
 export const PREVIEW_MOTIFS = Object.freeze(['bars', 'stack', 'sketch', 'mockup', 'grade', 'blend', 'grid', 'halftone', 'title', 'bento', 'poster', 'iris', 'glitch', 'letters', 'cutout', 'pose', 'face', 'viewfinder', 'avatar', 'orbit', 'light', 'lines', 'panels', 'branches', 'parallax', 'track', 'reframe', 'strip', 'swatches']);
 
 const BY_OPERATION = { reactive: 'bars', sculpture: 'stack', draw: 'sketch', mockup: 'mockup', 'image-filter': 'grade', blend: 'blend', 'image-grid': 'grid', print: 'halftone', palette: 'swatches', 'type-overlay': 'title', bento: 'bento', poster: 'poster', transition: 'iris', glitch: 'glitch', letter: 'letters', 'person-cutout': 'cutout', 'pose-reference': 'pose', 'face-reference': 'face', effects: 'viewfinder', avatar: 'avatar', 'storyboard-builder': 'panels', 'prompt-branches': 'branches' };
-const BY_ID = { 'scene-lighting': 'light', 'depth-motion': 'parallax', 'world-finder': 'parallax', 'scene-scout': 'parallax', 'motion-tracker': 'track', 'frame-study': 'track', 'frame-fit': 'reframe', 'vertical-reframe': 'reframe', 'shot-atlas': 'reframe' };
+const BY_ID = { 'scene-lighting': 'light', 'depth-motion': 'parallax', 'world-finder': 'parallax', 'scene-scout': 'parallax', 'motion-tracker': 'track', 'frame-study': 'track', 'frame-fit': 'reframe', 'vertical-reframe': 'reframe', 'perfect-loop': 'orbit', 'shot-atlas': 'reframe' };
 const DARK = new Set(['music', 'frame', '3d', 'camera']);
 const INK = '#243334', PAPER = '#fff7e7', NIGHT = '#101121', TAU = Math.PI * 2;
 const W = PREVIEW_SIZE.width, H = PREVIEW_SIZE.height;

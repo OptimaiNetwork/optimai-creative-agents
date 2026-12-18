@@ -1,6 +1,6 @@
 # OptimAI Creative Agents
 
-> Local-first browser AI, creative workflows and a community builder SDK. MIT-licensed JavaScript SDK, version 0.6.0, workspace contract 1.5, 41 reviewed agent templates. Node.js >=20 and modern browsers; no runtime dependencies.
+> Local-first browser AI, creative workflows and a community builder SDK. MIT-licensed JavaScript SDK, version 0.6.0, workspace contract 1.6, 42 reviewed agent templates. Node.js >=20 and modern browsers; no runtime dependencies.
 
 How to work with this SDK:
 
@@ -56,6 +56,7 @@ How to work with this SDK:
 - [`@optimai/creative-agents/card-preview`](src/card-preview.d.mts): PREVIEW_SIZE, PREVIEW_LOOP_MS, PREVIEW_MOTIFS, getAgentPreview, renderAgentPreview, createPreviewPlayer. Types: PreviewMotif, PreviewPalette, AgentPreview, PreviewAgent, PreviewContext, PreviewFrame, PreviewPlayer.
 - [`@optimai/creative-agents/compare`](src/compare.d.mts): COMPARE_LIMITS, compareGrid, compareOutputs, describeComparison, splitView, stepSplit, compareImages. Types: CompareImage, CompareRect, CompareOptions, Comparison, SplitView, ComparableSource.
 - [`@optimai/creative-agents/reframe`](src/reframe.d.mts): REFRAME_ASPECTS, REFRAME_DEFAULTS, REFRAME_LIMITS, REFRAME_MODES, resolveReframeAspect, planReframe, reframeWindowAt, reframeOutputSize, drawReframedFrame, REFRAME_SAMPLING, REFRAME_FRAMING, reframeRecipeSettings, reframeSampleTimes, sampleReframeFrames, planVideoReframe, drawReframeComparison, createReframeRenderer, prepareReframeExport. Types: ReframeAspect, ReframeMode, ReframeBox, ReframeFrame, ReframeOptions, ReframeWindow, ReframePlan, ReframeFraming, ReframeVideo, ReframeProgress, ReframeSampleOptions, ReframeRect.
+- [`@optimai/creative-agents/loop`](src/loop.d.mts): LOOP_DEFAULTS, LOOP_LIMITS, LOOP_CROSSFADES, LOOP_LENGTHS, LOOP_SEAMS, LOOP_SAMPLING, loopCrossfadeFor, findLoop, loopFrameAt, renderLoopFrame, drawLoopTimeline, loopRecipeSettings, describeLoop, planVideoLoop, createLoopRenderer. Types: LoopCrossfade, LoopLength, LoopSeam, LoopFrame, LoopOptions, LoopCandidate, Loop, LoopFrameTimes.
 - [`@optimai/creative-agents/batch`](src/batch.d.mts): BATCH_LIMITS, BATCH_MANIFEST_VERSION, batchOperation, batchRecipe, runRecipeBatch, createBatchZip, crc32, createStoreZip, storeZipBytes, zipNameProblem, ZIP_LIMITS. Types: BatchOperation, BatchRecipeInput, BatchPlan, BatchOutput, BatchResult, BatchProgress, RecipeBatch, RecipeBatchOptions, ZipEntry, ZipOptions.
 - [`@optimai/creative-agents/zip`](src/zip.d.mts): ZIP_LIMITS, crc32, zipNameProblem, storeZipBytes, createStoreZip. Types: ZipEntry, ZipOptions.
 - [`@optimai/creative-agents/benchmark`](src/benchmark.d.mts): BENCHMARK_LIMITS, BENCHMARK_DEFAULTS, BENCHMARK_OPERATIONS, createBenchmarkImage, summarizeSamples, runBenchmarks, describeBenchmarkDevice, formatBenchmarkTable. Types: BenchmarkOperation, BenchmarkStats, BenchmarkResult, BenchmarkReport, BenchmarkCanvas, BenchmarkDevice.
@@ -77,8 +78,8 @@ How to work with this SDK:
 - [Runtimes and model setup](docs/runtimes.md): Choose the runtime for the result you need.
 - [Integrate agents into your application](docs/host-integration.md): A host reads a recipe, validates it, resolves a reviewed implementation and supplies the user's selected inputs.
 - [Reusable camera and avatar agents](docs/CAMERA.md): `camera-stage` and `avatar-stage` share portable browser engines.
-- [Music and motion engines](docs/MUSIC-MOTION.md): Two browser engines extend the catalog in SDK 0.4.0 / workspace contract 1.2, and run unchanged on workspace contract 1.5.
-- [Connect the local MCP adapter](docs/mcp.md): The optional adapter exposes all 41 reviewed templates to an MCP client over local stdio.
+- [Music and motion engines](docs/MUSIC-MOTION.md): Two browser engines extend the catalog in SDK 0.4.0 / workspace contract 1.2, and run unchanged on workspace contract 1.6.
+- [Connect the local MCP adapter](docs/mcp.md): The optional adapter exposes all 42 reviewed templates to an MCP client over local stdio.
 - [Share, contribute and prepare for review](docs/release-and-feature.md): The SDK source is public at OptimaiNetwork/optimai-creative-agents.
 
 ## Templates
@@ -86,7 +87,7 @@ How to work with this SDK:
 - Canvas (12): `mockup-maker`, `image-finish`, `reference-blend`, `image-grid`, `print-shop`, `palette-pull`, `title-frame`, `pixel-layout`, `poster-lab`, `transition-lab`, `glitch-cut`, `letter-pose`
 - Browser vision (3): `select-and-replace`, `motion-pose`, `face-performance`
 - Writing (5): `cast-notes`, `style-brief`, `storyboard-builder`, `prompt-branches`, `story-seed`
-- Interactive (7): `music-reactive`, `frame-sculpture`, `vertical-reframe`, `camera-stage`, `model-turntable`, `scene-lighting`, `avatar-stage`
+- Interactive (8): `music-reactive`, `frame-sculpture`, `vertical-reframe`, `perfect-loop`, `camera-stage`, `model-turntable`, `scene-lighting`, `avatar-stage`
 - Guided (14): `sketch-to-scene`, `world-finder`, `shot-atlas`, `motion-finish`, `sketch-to-motion`, `dream-signal`, `frame-fit`, `rough-cut`, `rhythm-cut`, `frame-study`, `motion-tracker`, `depth-motion`, `scene-scout`, `scene-remix`
 
 ## Optional

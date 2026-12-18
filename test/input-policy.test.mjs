@@ -59,6 +59,6 @@ test('byte caps and needs match each engine and workspace', () => {
 test('onDevice is false only where a host production step follows', () => {
   const off = AGENT_CATALOG.filter((agent) => !getAgentInputPolicy(agent.id).onDevice).map((agent) => getAgentWorkspace(agent.id).kind);
   assert.deepEqual([...new Set(off)].sort(), ['sketch', 'workflow']);
-  assert.equal(AGENT_CATALOG.filter((agent) => getAgentInputPolicy(agent.id).onDevice).length, 27);
+  assert.equal(AGENT_CATALOG.filter((agent) => getAgentInputPolicy(agent.id).onDevice).length, 28);
   assert.ok(byKind('workflow').every((policy) => policy.minFiles === 0 && policy.maxFiles === 1 && policy.needs.length === 0));
 });

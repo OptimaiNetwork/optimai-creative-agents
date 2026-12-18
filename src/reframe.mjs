@@ -253,8 +253,9 @@ export function reframeSampleTimes(duration, { fps = REFRAME_SAMPLING.fps, maxFr
  * Seek a loaded `<video>` through `reframeSampleTimes` and read an RGBA thumbnail at each (long side `maxSide`), ready
  * for `planReframe`. Progress: `{ stage: 'analyze', frame, frames, progress }`. Cancel with `signal` (AbortError).
  * Throws a RangeError when the video cannot seek that far (a URL served without byte ranges), instead of planning on frame 0.
+ * `message` words the progress events (other engines that sample a clip, such as `loop`, pass their own).
  */
-export async function sampleReframeFrames(video, { fps, maxFrames, maxSide = REFRAME_SAMPLING.maxSide, signal, onProgress, canvas, timeoutMs } = {}) {
+export async function sampleReframeFrames(video, { fps, maxFrames, maxSide = REFRAME_SAMPLING.maxSide, signal, onProgress, canvas, timeoutMs, message = 'Finding the subject' } = {}) {
   const width = video?.videoWidth, height = video?.videoHeight;
   if (!(width > 0) || !(height > 0)) throw new RangeError('The video has no size yet; wait for its metadata.');
   const times = reframeSampleTimes(video.duration, { fps, maxFrames });
@@ -271,7 +272,7 @@ export async function sampleReframeFrames(video, { fps, maxFrames, maxSide = REF
     await seekMedia(video, times[index], { signal, timeoutMs });
     ctx.drawImage(video, 0, 0, w, h);
     frames.push({ time: times[index], data: new Uint8ClampedArray(ctx.getImageData(0, 0, w, h).data), width: w, height: h });
-    report(onProgress, { stage: 'analyze', frame: index + 1, frames: times.length, progress: (index + 1) / times.length, message: 'Finding the subject' });
+    report(onProgress, { stage: 'analyze', frame: index + 1, frames: times.length, progress: (index + 1) / times.length, message });
   }
   return frames;
 }

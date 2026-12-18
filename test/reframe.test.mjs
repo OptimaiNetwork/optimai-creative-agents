@@ -193,7 +193,7 @@ const fakeCanvas = () => { const canvas = { width: 0, height: 0 }; canvas.getCon
 
 test('the Vertical Reframe template is a reviewed frame workspace that takes one video and no WebGL', () => {
   const tool = getAgentTemplate('vertical-reframe');
-  assert.equal(AGENT_CATALOG.filter(agent => agent.workspace.kind === 'frame').length, 2);
+  assert.equal(AGENT_CATALOG.filter(agent => agent.workspace.kind === 'frame').length, 3);
   assert.deepEqual(tool.workspace, { kind: 'frame', operation: 'reframe' });
   assert.equal(tool.executionKind, 'browser-interactive'); assert.equal(tool.runtime, 'local'); assert.equal(tool.category, 'video');
   assert.deepEqual(validateAgentWorkspace(tool.workspace), []);

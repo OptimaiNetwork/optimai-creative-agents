@@ -30,6 +30,7 @@ import { runCanvasLab } from '@optimai/creative-agents/canvas-lab';
 import { prepareCreativeAgentTask } from '@optimai/creative-agents/agent-runtime';
 import { createReframeRenderer, drawReframeComparison, drawReframedFrame, planReframe, planVideoReframe, prepareReframeExport, reframeOutputSize, reframeRecipeSettings, reframeWindowAt, type ReframePlan } from '@optimai/creative-agents/reframe';
 import { decodeMediaAudio, seekMedia } from '@optimai/creative-agents/video-export';
+import { createLoopRenderer, describeLoop, drawLoopTimeline, findLoop, loopFrameAt, loopRecipeSettings, planVideoLoop, renderLoopFrame, type Loop } from '@optimai/creative-agents/loop';
 import { checkConstrainedSchema, maxJsonLength, writingFormat } from '@optimai/creative-agents/writing-schema';
 
 // Build and validate a recipe.
@@ -49,7 +50,7 @@ recipe.schemaVersion = '2.0';
 
 // Read the catalog.
 export const kinds: AgentExecutionKind[] = AGENT_CATALOG.map(agent => agent.executionKind);
-export const contract: '1.5' = AGENT_WORKSPACE_CONTRACT_VERSION;
+export const contract: '1.6' = AGENT_WORKSPACE_CONTRACT_VERSION;
 const workspace: AgentWorkspace | undefined = getAgentWorkspace('poster-lab');
 export const operation: string | undefined = workspace && workspace.kind !== 'workflow' ? workspace.operation : undefined;
 export const maxFiles: number = getAgentInputPolicy('poster-lab')?.maxFiles ?? 0;
@@ -206,4 +207,17 @@ export async function reframeVideo(file: File, video: HTMLVideoElement, preview:
   // @ts-expect-error framing is a recipe word, not a plan mode
   reframeRecipeSettings({ framing: 1 });
   return `${ready.note} ${result.width} ${ready.carried && ready.audio ? ready.audio.duration : 0}`;
+}
+
+export async function perfectLoop(video: HTMLVideoElement, partner: HTMLVideoElement, ctx: CanvasRenderingContext2D, thumbs: ImageData[], signal: AbortSignal): Promise<string> {
+  const quick: Loop = findLoop(thumbs.map((data, i) => ({ time: i / 10, data: data.data, width: data.width, height: data.height })), { minSeconds: 1, crossfade: 'auto' });
+  const loop = await planVideoLoop(video, { ...loopRecipeSettings({ length: 'short', seam: 'hard cut' }), signal, onProgress: event => void event.progress });
+  const at = loopFrameAt(loop, 1.25);
+  renderLoopFrame(ctx, { a: video, b: at.b === null ? null : partner, mix: at.mix }, { fit: 'contain' });
+  const marks = drawLoopTimeline(ctx, loop, { y: 690, height: 12, time: 1.25, sourceDuration: video.duration });
+  const renderer = createLoopRenderer({ loop, video, context: ctx, fps: 30, repeats: 2, signal });
+  await renderer.render(0, 0); renderer.close();
+  // @ts-expect-error seams are auto, always or never
+  findLoop([], { crossfade: 'sometimes' });
+  return `${describeLoop(loop)} ${quick.period} ${marks.seamX} ${renderer.frames}`;
 }

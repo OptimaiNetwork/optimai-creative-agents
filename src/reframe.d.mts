@@ -96,6 +96,8 @@ export type ReframeSampleOptions = {
     canvas?: { width: number; height: number; getContext(type: '2d', options?: object): any };
     /** Per-seek timeout in milliseconds. */
     timeoutMs?: number;
+    /** Progress wording; default "Finding the subject". */
+    message?: string;
 };
 export type ReframeRect = Readonly<{ x: number; y: number; width: number; height: number }>;
 

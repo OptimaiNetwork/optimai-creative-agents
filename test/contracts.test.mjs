@@ -10,11 +10,11 @@ import { AGENT_CATALOG, AGENT_MANIFEST_SCHEMA, AGENT_WORKSPACE_CONTRACT_VERSION,
 const packageRoot = dirname(dirname(fileURLToPath(import.meta.url)));
 function manifest(id = 'my-tool', templateId = 'story-seed') { return createToolManifest(templateId, { id, title: 'My Tool' }); }
 
-test('all 41 original recipes cover the researched function inventory', () => {
-  assert.equal(TOOL_CATALOG.length, 41);
-  assert.deepEqual(Object.fromEntries(['image', 'video', 'writing', 'experimental'].map((category) => [category, TOOL_CATALOG.filter((tool) => tool.category === category).length])), { image: 10, video: 11, writing: 5, experimental: 15 });
-  assert.equal(new Set(TOOL_CATALOG.map((tool) => tool.sourceTemplate)).size, 41);
-  assert.deepEqual(verifyRegistry(), { success: true, errors: [], count: 41 });
+test('all 42 original recipes cover the researched function inventory', () => {
+  assert.equal(TOOL_CATALOG.length, 42);
+  assert.deepEqual(Object.fromEntries(['image', 'video', 'writing', 'experimental'].map((category) => [category, TOOL_CATALOG.filter((tool) => tool.category === category).length])), { image: 10, video: 12, writing: 5, experimental: 15 });
+  assert.equal(new Set(TOOL_CATALOG.map((tool) => tool.sourceTemplate)).size, 42);
+  assert.deepEqual(verifyRegistry(), { success: true, errors: [], count: 42 });
   assert.ok(Object.isFrozen(TOOL_CATALOG));
   assert.ok(TOOL_CATALOG.every((tool) => tool.title !== tool.sourceTemplate));
 });
@@ -24,7 +24,7 @@ test('primary Agent API preserves saved v1 Tool recipes and truthful execution k
   assert.equal(createAgentManifest, createToolManifest);
   assert.equal(validateAgentManifest, validateToolManifest);
   assert.equal(compileAgentPrompt, compileToolPrompt);
-  assert.deepEqual(Object.fromEntries(['browser', 'browser-interactive', 'local-model', 'studio-guided'].map((kind) => [kind, AGENT_CATALOG.filter((agent) => getAgentExecutionKind(agent.id) === kind).length])), { browser: 4, 'browser-interactive': 7, 'local-model': 5, 'studio-guided': 25 });
+  assert.deepEqual(Object.fromEntries(['browser', 'browser-interactive', 'local-model', 'studio-guided'].map((kind) => [kind, AGENT_CATALOG.filter((agent) => getAgentExecutionKind(agent.id) === kind).length])), { browser: 4, 'browser-interactive': 8, 'local-model': 5, 'studio-guided': 25 });
   const old = manifest();
   assert.equal(validateAgentManifest(old).success, true);
   assert.equal(compileAgentPrompt(old), compileToolPrompt(old));
@@ -35,8 +35,8 @@ test('primary Agent API preserves saved v1 Tool recipes and truthful execution k
   assert.equal(getAgentExecutionKind('unknown'), undefined);
 });
 test('workspace metadata resolves actual bundled capabilities and stays separate from recipe privileges', () => {
-  assert.equal(AGENT_WORKSPACE_CONTRACT_VERSION, '1.5');
-  assert.deepEqual(Object.fromEntries(['canvas', 'vision', 'writing', 'sketch', 'workflow', '3d', 'camera', 'music', 'frame'].map(kind => [kind, AGENT_CATALOG.filter(agent => getAgentWorkspace(agent.id)?.kind === kind).length])), { canvas: 12, vision: 3, writing: 5, sketch: 2, workflow: 12, '3d': 2, camera: 2, music: 1, frame: 2 });
+  assert.equal(AGENT_WORKSPACE_CONTRACT_VERSION, '1.6');
+  assert.deepEqual(Object.fromEntries(['canvas', 'vision', 'writing', 'sketch', 'workflow', '3d', 'camera', 'music', 'frame'].map(kind => [kind, AGENT_CATALOG.filter(agent => getAgentWorkspace(agent.id)?.kind === kind).length])), { canvas: 12, vision: 3, writing: 5, sketch: 2, workflow: 12, '3d': 2, camera: 2, music: 1, frame: 3 });
   assert.deepEqual(getAgentWorkspace('motion-pose'), { kind: 'vision', operation: 'pose-reference' });
   assert.equal(getAgentWorkspace('poster-lab').operation, 'poster');
   assert.ok(Object.isFrozen(getAgentWorkspace('poster-lab')));
@@ -126,7 +126,7 @@ test('checked-in schema is identical to generated schema and rejects unknown pro
   const saved = JSON.parse(await readFile(join(packageRoot, 'schema/tool-manifest.schema.json'), 'utf8'));
   assert.deepEqual(saved, TOOL_MANIFEST_SCHEMA);
   assert.equal(saved.additionalProperties, false);
-  assert.equal(saved.properties.recipe.oneOf.length, 41);
+  assert.equal(saved.properties.recipe.oneOf.length, 42);
   assert.ok(saved.properties.recipe.oneOf.every((recipe) => recipe.additionalProperties === false && recipe.properties.values.additionalProperties === false));
 });
 test('scaffolding only writes a fresh bounded local recipe directory', async () => {
@@ -173,7 +173,7 @@ test('core stays dependency-free and browser peers are optional, pinned and isol
     assert.ok(!content.includes('new Function'));
     assert.ok(!content.includes('frontend/'));
   }
-  for (const file of ['starter-kits.mjs', 'mcp-tools.mjs', 'canvas-lab.mjs', 'browser-writing-runtime.mjs', 'builtin-writing-runtime.mjs', 'browser-writing-worker.mjs', 'vision-runtime.mjs', 'vision-processor.mjs', 'scene-3d.mjs', 'scene-3d-runtime.mjs', 'camera-runtime.mjs', 'camera-renderer.mjs', 'camera-tracking.mjs', 'camera-worker.mjs', 'model-setup.mjs', 'smart-crop.mjs', 'verify.mjs', 'landmark-filter.mjs', 'music-reactive.mjs', 'beat-tracker.mjs', 'color.mjs', 'color-grade.mjs', 'lut.mjs', 'typeset.mjs', 'text-placement.mjs', 'transition.mjs', 'glitch.mjs', 'print.mjs', 'run-record.mjs', 'batch.mjs', 'zip.mjs', 'form-schema.mjs', 'progress.mjs', 'capabilities.mjs', 'accessibility.mjs', 'card-preview.mjs', 'compare.mjs', 'reframe.mjs', 'playground.mjs', 'video-export.mjs', 'offline-analyser.mjs', 'benchmark.mjs', 'matte.mjs', 'palette.mjs', 'depth.mjs', 'asset-search.mjs', 'asset-embedder.mjs', 'splat.mjs', 'gpu-pixels.mjs', 'writing-schema.mjs']) {
+  for (const file of ['starter-kits.mjs', 'mcp-tools.mjs', 'canvas-lab.mjs', 'browser-writing-runtime.mjs', 'builtin-writing-runtime.mjs', 'browser-writing-worker.mjs', 'vision-runtime.mjs', 'vision-processor.mjs', 'scene-3d.mjs', 'scene-3d-runtime.mjs', 'camera-runtime.mjs', 'camera-renderer.mjs', 'camera-tracking.mjs', 'camera-worker.mjs', 'model-setup.mjs', 'smart-crop.mjs', 'verify.mjs', 'landmark-filter.mjs', 'music-reactive.mjs', 'beat-tracker.mjs', 'color.mjs', 'color-grade.mjs', 'lut.mjs', 'typeset.mjs', 'text-placement.mjs', 'transition.mjs', 'glitch.mjs', 'print.mjs', 'run-record.mjs', 'batch.mjs', 'zip.mjs', 'form-schema.mjs', 'progress.mjs', 'capabilities.mjs', 'accessibility.mjs', 'card-preview.mjs', 'compare.mjs', 'reframe.mjs', 'loop.mjs', 'playground.mjs', 'video-export.mjs', 'offline-analyser.mjs', 'benchmark.mjs', 'matte.mjs', 'palette.mjs', 'depth.mjs', 'asset-search.mjs', 'asset-embedder.mjs', 'splat.mjs', 'gpu-pixels.mjs', 'writing-schema.mjs']) {
     const content = await readFile(join(packageRoot, 'src', file), 'utf8');
     assert.ok(!/frontend\/|backend\/|\.\.\/\.\.\/|eval\(|new Function/.test(content), `${file} cannot import proprietary host code or evaluate recipes.`);
   }

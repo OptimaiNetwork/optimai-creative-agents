@@ -3,7 +3,7 @@ import { catalog } from './catalog.mjs';
 export const MANIFEST_VERSION = '1.0';
 // Bundled workspace metadata is separate from the portable recipe format.
 // Hosts keep their own adapter allowlist and promote reviewed source revisions.
-export const AGENT_WORKSPACE_CONTRACT_VERSION = '1.5';
+export const AGENT_WORKSPACE_CONTRACT_VERSION = '1.6';
 export const MAX_PROMPT_LENGTH = 12000;
 const ID = /^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/;
 const DANGEROUS_KEYS = new Set(['__proto__', 'prototype', 'constructor']);
@@ -31,7 +31,7 @@ const WORKSPACE_OPERATIONS = Object.freeze({
   '3d': ['scene'],
   camera: ['effects', 'avatar'],
   music: ['reactive'],
-  frame: ['sculpture', 'reframe'],
+  frame: ['sculpture', 'reframe', 'loop'],
   workflow: [],
 });
 const MiB = 1048576, IMAGE_ACCEPT = 'image/png,image/jpeg,image/webp';
@@ -52,6 +52,7 @@ const INPUT_POLICIES = Object.freeze({
   music: () => policy(1, 1, 'audio/*,.mp3,.wav,.m4a,.ogg,.flac', 64 * MiB, ['canvas', 'web-audio'], ['media-recorder']),
   frame: (operation) => operation === 'reframe'
     ? policy(1, 1, 'video/mp4,video/webm,video/quicktime,.mp4,.webm,.mov,.m4v', 64 * MiB, ['canvas'], ['web-audio', 'media-recorder'])
+    : operation === 'loop' ? policy(1, 1, 'video/mp4,video/webm,video/quicktime,.mp4,.webm,.mov,.m4v', 64 * MiB, ['canvas'], ['media-recorder'])
     : policy(1, 1, `video/mp4,video/webm,video/quicktime,.mp4,.webm,.mov,.m4v,${IMAGE_ACCEPT}`, 64 * MiB, ['canvas', 'webgl']),
 });
 /** Files, MIME accept list, byte cap and browser needs for a template, derived from its workspace descriptor. */

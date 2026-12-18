@@ -10,7 +10,7 @@ export const FORM_GROUPS = Object.freeze([['content', 'Content'], ['look', 'Look
 const GROUP_OF = Object.freeze({
   color: 'color', background: 'color', inks: 'color', count: 'color', sort: 'color',
   ratio: 'layout', aspect: 'layout', width: 'layout', height: 'layout', fit: 'layout', layout: 'layout', columns: 'layout', gap: 'layout', position: 'layout', format: 'layout', view: 'layout', focalLength: 'layout', fontSize: 'layout', scenes: 'content', branches: 'content',
-  camera: 'motion', framing: 'motion', pace: 'motion', transition: 'motion', mix: 'motion', rhythm: 'motion', length: 'motion', energy: 'motion', structure: 'motion', depth: 'motion',
+  camera: 'motion', framing: 'motion', seam: 'motion', pace: 'motion', transition: 'motion', mix: 'motion', rhythm: 'motion', length: 'motion', energy: 'motion', structure: 'motion', depth: 'motion',
 });
 // Which recipe fields each reviewed engine reads, by `kind:operation`. Engines stay the authority and re-check every value.
 const LAB = ['ratio'];
@@ -24,7 +24,7 @@ const ENGINE_FIELDS = Object.freeze({
   'vision:person-cutout': ['background', 'threshold', 'softness', 'edge'],
   '3d:scene': ['demo', 'lighting', 'finish', 'view', 'focalLength', 'exposure', 'color', 'background'],
   'camera:effects': ['effect', 'intensity', 'mirror'], 'camera:avatar': ['look', 'mirror'],
-  'frame:reframe': ['aspect', 'framing'],
+  'frame:reframe': ['aspect', 'framing'], 'frame:loop': ['length', 'seam'],
 });
 // Older recipe names each engine still maps (`canvasLabRecipeSettings`, `scene3DRecipeSettings`).
 const LAB_ALIASES = { format: 'ratio', text: 'title', style: 'treatment', intensity: 'amount' };

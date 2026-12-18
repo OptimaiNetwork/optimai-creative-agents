@@ -21,17 +21,17 @@ Build image workspaces, design utilities, story treatments and creative workflow
 
 ## What works today
 
-Version `0.6.0` contains **41 agent templates**. They expose different kinds of capability; a production brief and an executed image processor have different outputs. New in this version: [what's new in 0.6](./docs/whats-new-0.6.md).
+Version `0.6.0` contains **42 agent templates**. They expose different kinds of capability; a production brief and an executed image processor have different outputs. New in this version: [what's new in 0.6](./docs/whats-new-0.6.md).
 
 | Capability | Agents | What you receive | Setup |
 | --- | ---: | --- | --- |
 | Canvas processing | 12 | PNG filters, grids, mockups, typography, print looks, color palettes and composition, with focus-aware cropping | Browser; no model or dependency install |
 | Browser vision | 3 | Person cutout, pose landmarks or face landmarks | MediaPipe worker and selected-agent model setup |
 | Local writing | 5 | Treatments, cast notes, style briefs, storyboards and prompt alternatives | WebGPU + WebLLM, the browser's built-in model, or an installed local Ollama model |
-| Interactive 3D, camera, music and frames | 7 | Real scene previews, live filters, tracked original avatars, music-reactive visuals, 2.5D frame sculptures and subject-following vertical reframes | Optional Three.js; MediaPipe for face tracking |
+| Interactive 3D, camera, music and frames | 8 | Real scene previews, live filters, tracked original avatars, music-reactive visuals, 2.5D frame sculptures, subject-following vertical reframes and seamless loops | Optional Three.js; MediaPipe for face tracking |
 | Guided Studio workflows | 14 | Validated production direction for a separate host workflow | Your host's generation or editing integration |
 
-The twelve canvas agents run twelve operations. Browser vision works on still images; Face Performance returns landmarks and blendshape coefficients. The seven interactive agents execute the reusable 3D, camera, avatar, music-reactive, frame-sculpture and vertical-reframe engines. The 14 guided entries comprise 12 prompt workflows and two sketch workspaces. Guided workflows prepare direction rather than implementing video codecs, arbitrary-object editing, identity face swapping or a production service.
+The twelve canvas agents run twelve operations. Browser vision works on still images; Face Performance returns landmarks and blendshape coefficients. The eight interactive agents execute the reusable 3D, camera, avatar, music-reactive, frame-sculpture, vertical-reframe and perfect-loop engines. The 14 guided entries comprise 12 prompt workflows and two sketch workspaces. Guided workflows prepare direction rather than implementing video codecs, arbitrary-object editing, identity face swapping or a production service.
 
 ## Get started
 
@@ -145,7 +145,7 @@ The [cookbook](./docs/cookbook.md) has eight short, tested recipes to copy: a ri
 | ![Image Grid: a local contact sheet](./artwork/image-grid.svg) | ![Motion Pose: body landmarks in a still image](./artwork/motion-pose.svg) | ![Storyboard Builder: a structured scene sequence](./artwork/storyboard-builder.svg) |
 | Canvas · contact-sheet PNG | Browser vision · landmarks and reference PNG | Local model · written storyboard |
 
-See the [full catalog](./docs/catalog.md) for all 41 IDs, their execution paths and output limits. Every agent ships with original, reusable [SVG artwork](./artwork/).
+See the [full catalog](./docs/catalog.md) for all 42 IDs, their execution paths and output limits. Every agent ships with original, reusable [SVG artwork](./artwork/).
 
 Try the agents at [optimai.studio/agents](https://optimai.studio/agents), or read the [Studio builder docs](https://optimai.studio/agents/docs). The local guides below also work without a Studio account.
 
@@ -153,7 +153,7 @@ Try the agents at [optimai.studio/agents](https://optimai.studio/agents), or rea
 
 **Browser applications.** Bundle the canvas, writing, vision, 3D and camera entry points into your own workspace. Let users select inputs, run, review, cancel and export. On opening a supported agent, the host can use `getModelSetupPolicy` to prepare its reviewed model automatically, with manual setup for Data Saver, slow connections and constrained devices. Camera permission remains an explicit action. [Runtime setup →](./docs/runtimes.md)
 
-**MCP clients.** Launch the local stdio adapter with Node. It exposes all 41 recipes for preparation; writing agents can run only when explicitly requested with an installed model. The adapter implements protocol version `2025-11-25`. [MCP guide →](./docs/mcp.md)
+**MCP clients.** Launch the local stdio adapter with Node. It exposes all 42 recipes for preparation; writing agents can run only when explicitly requested with an installed model. The adapter implements protocol version `2025-11-25`. [MCP guide →](./docs/mcp.md)
 
 **AI coding agents.** [`llms.txt`](./llms.txt) maps every public subpath to its exported functions and types, the guides and all template IDs in one short file, generated from the shipped declarations so it cannot drift. Point your coding assistant at it before it writes against the SDK. [`llms-full.txt`](./llms-full.txt) inlines every declaration and guide for assistants that cannot follow links, and the [recipe skill](./skills/build-a-recipe/SKILL.md) teaches one to build and validate an `agent.json`. `npm run typecheck` compiles the declarations under `strict`.
 

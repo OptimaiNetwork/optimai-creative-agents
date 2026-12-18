@@ -129,6 +129,25 @@ finally { renderer.close(); }
 
 Frame-by-frame encoders (WebCodecs) seek to the middle of every frame, so the export is exact but slower than real time. The real-time recorder fallback (`live`) plays the video muted from the start and draws whatever frame is showing. `decodeMediaAudio` returns `null` for a clip with no sound the browser can decode, and `seekMedia` waits for a real `seeked` event.
 
+### Perfect loop
+
+`@optimai/creative-agents/loop` finds the stretch of a clip that repeats without a visible jump. `findLoop(frames, { minSeconds, maxSeconds })` scores every in/out pair that fits the window on tiny luma thumbnails: the *seam* (SSIM-lite between the frame playback would show next and the loop's first frame) and *motion continuity* (the same score for the neighbours on both sides, so a pendulum at the same spot swinging the other way does not pass). Among near-equal pairs the shortest wins, so a periodic clip gives its true period, not a multiple. A seam scoring below `cleanSeam` (0.9) gets a crossfade that grows with the shortfall (0.15–0.6 s, never more than a third of the loop); `crossfade: 'always' | 'never'` forces it.
+
+```js
+import { planVideoLoop, loopFrameAt, renderLoopFrame, drawLoopTimeline, createLoopRenderer, describeLoop } from '@optimai/creative-agents/loop';
+import { exportCanvasVideo, probeVideoExport } from '@optimai/creative-agents/video-export';
+
+const loop = await planVideoLoop(video, { minSeconds: 2, maxSeconds: 6, signal }); // 10 thumbnails a second, 48 px
+describeLoop(loop); // "A 3.2 s loop from 1.4 s to 4.6 s: the seam matches 97%, so it repeats with a clean cut."
+const at = loopFrameAt(loop, seconds);          // { a, b, mix, toSeam }: source times for any output time
+renderLoopFrame(ctx, { a: video, b: partner, mix: at.mix }); // partner: a second element showing at.b
+drawLoopTimeline(ctx, loop, { y: 690, height: 12, time: seconds, sourceDuration: video.duration });
+const renderer = createLoopRenderer({ loop, video, context: out.getContext('2d'), fps: 30, repeats: 1 });
+await exportCanvasVideo({ probe: await probeVideoExport({ ...size, fps: 30, audio: false, mediabunny }), mediabunny, canvas: out, frames: renderer.frames, fps: 30, render: renderer.render, signal });
+```
+
+With a crossfade of `c` seconds the loop plays the source from `start + c` to `end` and blends its last `c` seconds into `start … start + c`, so the last output frame already shows the first: one loop lasts `duration = period − c`. The renderer seeks per frame (twice on a blended frame), so WebCodecs exports are frame-exact; the real-time recorder paces by the wall clock, so a slow seek can stretch a frame there. Loops are silent by design. `loopRecipeSettings(values)` maps the Perfect Loop template's `length` (short 0.8–3 s, medium 2–6 s, long 4–10 s) and `seam` choices. Searches take at most 900 samples and clips up to 60 seconds; 600 samples score in about 0.2 s in Node.
+
 ### Pixel color grade
 
 Image Finish used to rely on the browser's canvas `filter`, which some browser versions lack, and there the presets silently did nothing. It now grades every pixel itself, in OKLab, so a finish looks the same in every browser and the same image, preset, intensity and seed always give identical bytes.
