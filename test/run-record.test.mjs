@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createHash } from 'node:crypto';
-import { canonicalJson, createRunHistory, createRunRecord, decodeRecipeLink, digestInputs, encodeRecipeLink, hashText, parseRunRecord, REMIX_LINK_LIMITS, runRecipeValues, RUN_RECORD_LIMITS, verifyRunRecord } from '../src/run-record.mjs';
+import { canonicalJson, createRunHistory, MEDIA_DIGEST_WINDOW, RUN_HISTORY_VERSION, createRunRecord, decodeRecipeLink, digestInputs, encodeRecipeLink, hashText, parseRunRecord, REMIX_LINK_LIMITS, runRecipeValues, RUN_RECORD_LIMITS, verifyRunRecord } from '../src/run-record.mjs';
 import { CANVAS_LAB_AGENTS, canvasLabRecipeSettings, canvasLabRecipeValues, canvasLabSettings } from '../src/canvas-lab.mjs';
 import { validateRecipeValues } from '../src/index.mjs';
 
@@ -128,6 +128,77 @@ test('run history is newest first, de-duplicated, settles slider drags and relea
   assert.deepEqual(history.clear().map(entry => entry.attachment), ['f', 'e', 'a']); assert.equal(history.size, 0);
   assert.throws(() => history.add({ hash: 'x' }), TypeError);
   for (const options of [{ limit: 0 }, { limit: 101 }, { settleMs: -1 }]) assert.throws(() => createRunHistory(options), RangeError);
+});
+
+test('long clips digest by their edges: stable, fast, and still sensitive to the bytes that matter', async () => {
+  const size = 3 * 1024 * 1024, bytes = new Uint8Array(size);
+  for (let i = 0; i < size; i++) bytes[i] = (i * 31 + (i >> 9)) & 255;
+  // Count what the digest actually reads: only the two 64 KB windows, never the whole clip.
+  let read = 0;
+  class Counted extends Blob { slice(...args) { const part = super.slice(...args); read += part.size; return part; } async arrayBuffer() { read += this.size; return super.arrayBuffer(); } }
+  const clip = new Counted([bytes], { type: 'video/mp4' });
+  const digest = await digestInputs([clip]);
+  assert.match(digest, /^sha256:[a-f0-9]{64}$/);
+  assert.equal(read, 2 * MEDIA_DIGEST_WINDOW);
+  assert.equal(await digestInputs([new File([bytes], 'renamed.mp4', { type: 'video/mp4' })]), digest);
+  // A change in the middle is not seen; a change at either end, the type, the size or the duration is.
+  const middle = bytes.slice(); middle[size >> 1] ^= 1;
+  assert.equal(await digestInputs([new Blob([middle], { type: 'video/mp4' })]), digest);
+  for (const at of [0, MEDIA_DIGEST_WINDOW - 1, size - MEDIA_DIGEST_WINDOW, size - 1]) { const edited = bytes.slice(); edited[at] ^= 1; assert.notEqual(await digestInputs([new Blob([edited], { type: 'video/mp4' })]), digest, `byte ${at}`); }
+  assert.notEqual(await digestInputs([new Blob([bytes], { type: 'video/webm' })]), digest);
+  assert.notEqual(await digestInputs([new Blob([bytes.subarray(1)], { type: 'video/mp4' })]), digest);
+  const timed = await digestInputs([{ media: new Blob([bytes], { type: 'video/mp4' }), duration: 12.5 }]);
+  assert.notEqual(timed, digest);
+  assert.equal(await digestInputs([{ media: new Blob([bytes], { type: 'video/mp4' }), duration: 12.5004 }]), timed);
+  assert.notEqual(await digestInputs([{ media: new Blob([bytes], { type: 'video/mp4' }), duration: 12.6 }]), timed);
+  // Audio too; a clipped digest never equals the whole-file digest, and bounded: false reads it all.
+  const audio = await digestInputs([new Blob([bytes], { type: 'audio/mpeg' })]);
+  const whole = await digestInputs([new Blob([bytes], { type: 'audio/mpeg' })], { bounded: false });
+  assert.notEqual(audio, whole); assert.equal(whole, await digestInputs([bytes]));
+  assert.equal(await digestInputs([new Blob([bytes], { type: 'audio/mpeg' })], { subtle: null }), await digestInputs([new Blob([bytes], { type: 'audio/mpeg' })], { subtle: null }));
+  // Images and small clips keep today's whole-byte digests, and a clip far over the byte cap still digests.
+  const small = new Uint8Array(2 * MEDIA_DIGEST_WINDOW).fill(7);
+  assert.equal(await digestInputs([new Blob([small], { type: 'audio/wav' })]), await digestInputs([small]));
+  assert.equal(await digestInputs([new Blob([bytes], { type: 'image/png' })]), await digestInputs([bytes]));
+  const huge = Object.assign(Object.create({ kind: 'blob-like' }), { size: RUN_RECORD_LIMITS.bytes * 2, type: 'video/mp4', arrayBuffer: async () => { throw new Error('read whole'); }, slice: (start, end = RUN_RECORD_LIMITS.bytes * 2) => new Blob([new Uint8Array(Math.min(end, RUN_RECORD_LIMITS.bytes * 2) - start)]) });
+  assert.match(await digestInputs([huge]), /^sha256:/);
+  await assert.rejects(digestInputs([huge], { bounded: false }), RangeError);
+  await assert.rejects(digestInputs([{ media: clip, duration: -1 }]), RangeError);
+  await assert.rejects(digestInputs([{ media: 'not a blob' }]), TypeError);
+});
+
+test('run history saves to JSON and loads back, re-checking every record', () => {
+  const history = createRunHistory({ limit: 3 });
+  const run = amount => createRunRecord({ ...base, settings: { ...base.settings, amount }, output: { width: 640, height: 800 } });
+  history.add(run(10), { url: 'blob:a', name: 'a.png' }); history.add(run(20), { url: 'blob:b', name: 'b.png' });
+  const saved = JSON.parse(JSON.stringify(history));
+  assert.equal(saved.version, RUN_HISTORY_VERSION);
+  assert.deepEqual(saved.runs.map(entry => entry.record.settings.amount), [20, 10]);
+  assert.ok(saved.runs.every(entry => !('attachment' in entry)), 'preview URLs are never saved by default');
+  const named = history.toJSON({ attachment: value => value.name });
+  assert.deepEqual(named.runs.map(entry => entry.attachment), ['b.png', 'a.png']);
+  assert.throws(() => history.toJSON({ attachment: () => 'x'.repeat(RUN_RECORD_LIMITS.output + 1) }), RangeError);
+  // Load into a fresh history: same order, same hashes, settled (a new run never replaces a loaded one).
+  let clock = 0;
+  const loaded = createRunHistory({ limit: 3, settleMs: 1000, now: () => clock });
+  loaded.add(run(99), 'old');
+  const result = loaded.fromJSON(JSON.stringify(named), { attachment: (name, record) => `${name}#${record.hash.slice(0, 4)}` });
+  assert.equal(result.loaded, 2); assert.equal(result.skipped, 0);
+  assert.deepEqual(result.evicted.map(entry => entry.attachment), ['old']);
+  assert.deepEqual(loaded.list().map(entry => entry.record.hash), history.list().map(entry => entry.record.hash));
+  assert.equal(loaded.list()[0].attachment, `b.png#${run(20).hash.slice(0, 4)}`);
+  clock = 10; loaded.add(run(30), 'c');
+  assert.equal(loaded.size, 3);
+  // A changed record, a duplicate or junk is skipped, never trusted; a smaller limit keeps the newest.
+  const tampered = structuredClone(saved); tampered.runs[0].record.settings.amount = 21;
+  tampered.runs.push(saved.runs[1], { record: 'junk' }, 7);
+  const strict = createRunHistory({ limit: 1 });
+  assert.deepEqual({ ...strict.fromJSON(tampered), evicted: undefined }, { loaded: 1, skipped: 4, evicted: undefined });
+  assert.equal(strict.list()[0].record.hash, run(10).hash);
+  assert.throws(() => strict.fromJSON({ version: 2, runs: [] }), /newer/);
+  assert.throws(() => strict.fromJSON({ runs: {} }), TypeError);
+  assert.throws(() => strict.fromJSON('{'), SyntaxError);
+  assert.equal(strict.fromJSON({ version: 1, runs: [] }).loaded, 0); assert.equal(strict.size, 0);
 });
 
 // Remix links: a token whose payload is plain JSON we can forge, to test the decoder's checks directly.

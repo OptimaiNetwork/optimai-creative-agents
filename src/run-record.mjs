@@ -57,23 +57,48 @@ async function bytesOf(input) {
   if (typeof input === 'string') return encoder.encode(input);
   if (input instanceof ArrayBuffer) return new Uint8Array(input);
   if (ArrayBuffer.isView(input)) return new Uint8Array(input.buffer, input.byteOffset, input.byteLength);
-  if (input && typeof input.arrayBuffer === 'function' && typeof input.size === 'number') return new Uint8Array(await input.arrayBuffer());
+  if (isBlob(input)) return new Uint8Array(await input.arrayBuffer());
   throw new TypeError('Digest Blob, File, ArrayBuffer, typed array or string inputs.');
 }
+const isBlob = input => Boolean(input && typeof input.arrayBuffer === 'function' && typeof input.size === 'number');
 const hex = buffer => Array.from(new Uint8Array(buffer), byte => byte.toString(16).padStart(2, '0')).join('');
+/** Audio and video above two windows are digested by type, size, duration and their first and last 64 KB. */
+export const MEDIA_DIGEST_WINDOW = 64 * 1024;
+const MEDIA = /^(?:audio|video)\//i;
+// `{ media: blob, duration }` names a clip's length in seconds; a bare Blob is read as a clip by its type.
+function mediaOf(input, bounded) {
+  const wrapped = plain(input) && isBlob(input.media);
+  if (plain(input) && !wrapped) throw new TypeError('A media input is { media: Blob, duration? }.');
+  const blob = wrapped ? input.media : input, duration = wrapped ? input.duration ?? null : null;
+  if (duration !== null && (typeof duration !== 'number' || !Number.isFinite(duration) || duration < 0)) throw new RangeError('duration must be zero or more seconds.');
+  if (!isBlob(blob)) return { blob, window: false };
+  const window = bounded && (wrapped || MEDIA.test(blob.type || '')) && blob.size > 2 * MEDIA_DIGEST_WINDOW && typeof blob.slice === 'function';
+  return { blob, window, duration };
+}
+// The header keeps a clipped digest apart from a whole-file digest of the same bytes.
+async function mediaBytes({ blob, duration }) {
+  const head = new Uint8Array(await blob.slice(0, MEDIA_DIGEST_WINDOW).arrayBuffer());
+  const tail = new Uint8Array(await blob.slice(blob.size - MEDIA_DIGEST_WINDOW).arrayBuffer());
+  const header = encoder.encode(`media:1\n${String(blob.type || '').toLowerCase().slice(0, 100)}\n${blob.size}\n${duration === null ? '-' : Math.round(duration * 1000)}\n`);
+  const bytes = new Uint8Array(header.length + head.length + tail.length);
+  bytes.set(header); bytes.set(head, header.length); bytes.set(tail, header.length + head.length);
+  return bytes;
+}
 /**
  * A digest of the selected inputs, in order: `sha256:<64 hex>` with Web Crypto, otherwise `h64:<16 hex>`.
- * Only bytes count, so a renamed file keeps its digest and swapping two inputs changes it.
+ * Only bytes count, so a renamed file keeps its digest and swapping two inputs changes it. Audio and video
+ * larger than 128 KB (or any `{ media, duration }` input) read only their type, size, duration and first and
+ * last 64 KB, so long clips digest at once and stay stable; `bounded: false` reads every byte.
  */
-export async function digestInputs(inputs, { signal, subtle = globalThis.crypto?.subtle } = {}) {
-  const list = Array.isArray(inputs) ? inputs : [inputs];
+export async function digestInputs(inputs, { signal, subtle = globalThis.crypto?.subtle, bounded = true } = {}) {
+  const list = (Array.isArray(inputs) ? inputs : [inputs]).map(input => mediaOf(input, bounded !== false));
   if (list.length > RUN_RECORD_LIMITS.inputs) throw new RangeError(`Digest at most ${RUN_RECORD_LIMITS.inputs} inputs.`);
-  const total = list.reduce((sum, input) => sum + (typeof input?.size === 'number' ? input.size : input?.byteLength ?? input?.length ?? 0), 0);
+  const total = list.reduce((sum, { blob, window }) => sum + (window ? 2 * MEDIA_DIGEST_WINDOW : typeof blob?.size === 'number' ? blob.size : blob?.byteLength ?? blob?.length ?? 0), 0);
   if (total > RUN_RECORD_LIMITS.bytes) throw new RangeError('Inputs are too large to digest.');
   const parts = [];
-  for (const input of list) {
+  for (const item of list) {
     abort(signal);
-    const bytes = await bytesOf(input);
+    const bytes = item.window ? await mediaBytes(item) : await bytesOf(item.blob);
     parts.push(subtle ? hex(await subtle.digest('SHA-256', bytes)) : finish(hashBytes(bytes), bytes.length));
   }
   abort(signal);
@@ -176,8 +201,45 @@ export function createRunHistory({ limit = 12, settleMs = 0, now = () => Date.no
     list() { return entries.map(view); },
     get size() { return entries.length; },
     clear() { const removed = entries.map(view); entries = []; return removed; },
+    /**
+     * Plain JSON for storage, newest first: records and times, never attachments (preview URLs die with the page).
+     * `attachment` may turn one into small JSON worth keeping, such as a file name.
+     */
+    toJSON({ attachment } = {}) {
+      return { version: RUN_HISTORY_VERSION, runs: entries.map(entry => {
+        const kept = typeof attachment === 'function' ? attachment(entry.attachment, entry.record) : undefined;
+        return kept === undefined ? { record: entry.record, at: entry.at } : { record: entry.record, at: entry.at, attachment: bounded({ kept }, 'attachment', RUN_RECORD_LIMITS.output).kept };
+      }) };
+    },
+    /**
+     * Replace the list with saved runs (the object or its JSON text). Every record is re-checked and a changed or
+     * malformed one is skipped, not trusted; `attachment` rebuilds a host value from the saved one. Returns the
+     * runs it replaced as `evicted`, so the host can release their attachments.
+     */
+    fromJSON(value, { attachment } = {}) {
+      const data = typeof value === 'string' ? (value.length > RUN_HISTORY_CHARS ? null : JSON.parse(value)) : value;
+      if (!plain(data) || !Array.isArray(data.runs)) throw new TypeError('Saved run history is { version, runs }.');
+      if (data.version !== RUN_HISTORY_VERSION) throw new RangeError(Number(data.version) > RUN_HISTORY_VERSION ? 'This run history was saved by a newer version.' : `Supported run history version is ${RUN_HISTORY_VERSION}.`);
+      const next = [], seen = new Set(); let skipped = 0;
+      for (const run of data.runs.slice(0, RUN_RECORD_LIMITS.history)) {
+        try {
+          if (!plain(run)) throw new TypeError('run');
+          const record = parseRunRecord(run.record);
+          if (seen.has(record.hash)) { skipped++; continue; }
+          const at = Number.isFinite(run.at) ? run.at : 0;
+          seen.add(record.hash);
+          next.push({ record, attachment: typeof attachment === 'function' ? attachment(run.attachment, record) : run.attachment, at, settled: true });
+        } catch { skipped++; }
+      }
+      skipped += Math.max(0, data.runs.length - RUN_RECORD_LIMITS.history) + Math.max(0, next.length - limit);
+      const evicted = entries.map(view);
+      entries = next.slice(0, limit);
+      return { loaded: entries.length, skipped, evicted };
+    },
   };
 }
+export const RUN_HISTORY_VERSION = 1;
+const RUN_HISTORY_CHARS = RUN_RECORD_LIMITS.history * (RUN_RECORD_LIMITS.settings + RUN_RECORD_LIMITS.output * 2 + 512);
 
 /*
  * Remix links: a recipe's settings as a short, URL-safe string, so a creator can share a look without a file.

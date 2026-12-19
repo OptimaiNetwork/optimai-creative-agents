@@ -30,8 +30,13 @@ export type RunRecordInput = {
 export function canonicalJson(value: unknown): string;
 /** A stable 64-bit hash of a string's UTF-8 bytes (16 hex characters). Not a security hash. */
 export function hashText(text: string): string;
-/** Digest selected inputs in order; only bytes count, never file names. */
-export function digestInputs(inputs: Blob | ArrayBuffer | ArrayBufferView | string | readonly (Blob | ArrayBuffer | ArrayBufferView | string)[], options?: { signal?: AbortSignal; subtle?: SubtleCrypto | null }): Promise<InputsDigest>;
+/** Audio and video above two windows (128 KB) digest only their type, size, duration and first and last 64 KB. */
+export declare const MEDIA_DIGEST_WINDOW: 65536;
+/** A clip with its length in seconds, digested by its edges and header even without an audio/video type. */
+export type MediaInput = { media: Blob; duration?: number | null };
+export type DigestInput = Blob | ArrayBuffer | ArrayBufferView | string | MediaInput;
+/** Digest selected inputs in order; only bytes count, never file names. `bounded: false` reads every byte of a clip. */
+export function digestInputs(inputs: DigestInput | readonly DigestInput[], options?: { signal?: AbortSignal; subtle?: SubtleCrypto | null; bounded?: boolean }): Promise<InputsDigest>;
 export function createRunRecord(input: RunRecordInput): RunRecord;
 /** Read a stored or shared record; throws when it is malformed or its hash does not match. */
 export function parseRunRecord(value: unknown): RunRecord;
@@ -48,7 +53,13 @@ export type RunHistory<A = unknown> = {
   list(): RunHistoryEntry<A>[];
   readonly size: number;
   clear(): RunHistoryEntry<A>[];
+  /** Records and times for storage, never attachments unless `attachment` maps one to small JSON. */
+  toJSON(options?: { attachment?: (attachment: A, record: RunRecord) => unknown }): SavedRunHistory;
+  /** Replace the list with saved runs; changed or malformed records are skipped. Release every `evicted` attachment. */
+  fromJSON(value: SavedRunHistory | string, options?: { attachment?: (saved: unknown, record: RunRecord) => A }): { loaded: number; skipped: number; evicted: RunHistoryEntry<A>[] };
 };
+export declare const RUN_HISTORY_VERSION: 1;
+export type SavedRunHistory = { version: 1; runs: { record: RunRecord; at: number; attachment?: unknown }[] };
 /** `limit` 1–100 (default 12). With `settleMs`, a run made within that time of the previous one replaces it. */
 export function createRunHistory<A = unknown>(options?: { limit?: number; settleMs?: number; now?: () => number }): RunHistory<A>;
 export declare const REMIX_LINK_VERSION: 1;

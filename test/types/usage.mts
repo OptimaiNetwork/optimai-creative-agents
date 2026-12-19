@@ -12,7 +12,7 @@ import { getAgentFormSchema, listFormFields, plainFormSchema, type FormControl }
 import { contrastRatio, mixColors, pickLegibleColor, toOklch } from '@optimai/creative-agents/color';
 import { getToolOutputSize, runLocalTool, validateLocalImageFile } from '@optimai/creative-agents/browser-runtime';
 import { describeProgress, progressSteps, type ProgressEvent } from '@optimai/creative-agents/progress';
-import { createRunRecord, decodeRecipeLink, encodeRecipeLink, verifyRunRecord, type RecipeLink, type RunRecord } from '@optimai/creative-agents/run-record';
+import { createRunHistory, createRunRecord, decodeRecipeLink, digestInputs, MEDIA_DIGEST_WINDOW, type SavedRunHistory, encodeRecipeLink, verifyRunRecord, type RecipeLink, type RunRecord } from '@optimai/creative-agents/run-record';
 import { mcpRecipeManifest, mcpToolDefinitions, type McpToolDefinition } from '@optimai/creative-agents/mcp-tools';
 import { createFlashLimiter, prefersReducedMotion } from '@optimai/creative-agents/accessibility';
 import { createAnalyserPump, createBeatTracker, estimateTempo } from '@optimai/creative-agents/beat-tracker';
@@ -87,6 +87,16 @@ export const readable: boolean = contrastRatio(ink, '#101418') >= 4.5;
 export const [lightness, chroma, hue]: [number, number, number] = toOklch('#c6f87d');
 const record: RunRecord = createRunRecord({ templateId: 'poster-lab', settings: { ratio: '9:16' }, sdkVersion: '0.5.0' });
 export const intact: boolean = verifyRunRecord(record);
+export async function clipHistory(clip: Blob): Promise<SavedRunHistory> {
+  const inputsDigest = await digestInputs([{ media: clip, duration: 12.5 }, 'caption'], { bounded: true });
+  const history = createRunHistory<{ url: string }>({ limit: 8 });
+  history.add(createRunRecord({ templateId: 'sound-canvas', settings: { bars: MEDIA_DIGEST_WINDOW }, inputsDigest }), { url: 'blob:x' });
+  const saved = history.toJSON({ attachment: value => value.url.length });
+  const { loaded, skipped } = createRunHistory<{ url: string }>().fromJSON(saved, { attachment: () => ({ url: '' }) });
+  // @ts-expect-error a media input names its clip as media
+  void digestInputs([{ clip }]);
+  return loaded + skipped ? saved : history.toJSON();
+}
 // @ts-expect-error a run record is immutable once hashed
 record.hash = 'tampered';
 export const calm: boolean = prefersReducedMotion();
