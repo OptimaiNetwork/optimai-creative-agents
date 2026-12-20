@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createHash } from 'node:crypto';
-import { canonicalJson, createRunHistory, MEDIA_DIGEST_WINDOW, RUN_HISTORY_VERSION, createRunRecord, decodeRecipeLink, digestInputs, encodeRecipeLink, hashText, parseRunRecord, REMIX_LINK_LIMITS, runRecipeValues, RUN_RECORD_LIMITS, verifyRunRecord } from '../src/run-record.mjs';
+import { canonicalJson, createRunHistory, MEDIA_DIGEST_WINDOW, RUN_HISTORY_VERSION, createRunRecord, decodeRecipeLink, digestInputs, encodeRecipeLink, hashText, loadRunHistory, parseRunRecord, REMIX_LINK_LIMITS, runRecipeValues, RUN_RECORD_LIMITS, RUN_STORAGE_LIMITS, saveRunHistory, verifyRunRecord } from '../src/run-record.mjs';
 import { CANVAS_LAB_AGENTS, canvasLabRecipeSettings, canvasLabRecipeValues, canvasLabSettings } from '../src/canvas-lab.mjs';
 import { validateRecipeValues } from '../src/index.mjs';
 
@@ -199,6 +199,67 @@ test('run history saves to JSON and loads back, re-checking every record', () =>
   assert.throws(() => strict.fromJSON({ runs: {} }), TypeError);
   assert.throws(() => strict.fromJSON('{'), SyntaxError);
   assert.equal(strict.fromJSON({ version: 1, runs: [] }).loaded, 0); assert.equal(strict.size, 0);
+});
+
+// A Web Storage stand-in: `quota` characters in all (like a full sessionStorage), or `blocked` (a private window).
+function memoryStorage({ quota = Infinity, blocked = false } = {}) {
+  const items = new Map(), writes = [];
+  const fail = name => Object.assign(new Error(name), { name });
+  return { items, writes,
+    getItem(key) { if (blocked) throw fail('SecurityError'); return items.has(key) ? items.get(key) : null; },
+    setItem(key, value) { writes.push(value.length); if (blocked) throw fail('SecurityError'); if (value.length > quota) throw fail('QuotaExceededError'); items.set(key, String(value)); },
+    removeItem(key) { items.delete(key); },
+  };
+}
+
+test('a run strip survives a reload through Web Storage, with small thumbnails and never a throw', () => {
+  const run = amount => createRunRecord({ ...base, settings: { ...base.settings, amount }, output: { kind: 'snapshot' } });
+  const thumb = n => `data:image/jpeg;base64,${'A'.repeat(n)}`;
+  const history = createRunHistory({ limit: 8 }), small = new Map();
+  for (const amount of [10, 20, 30]) { const record = run(amount); small.set(record.hash, thumb(2000)); history.add(record, `blob:${amount}`); }
+  // One run's picture is too large to keep: that run is saved without it, the rest keep theirs.
+  small.set(run(20).hash, thumb(RUN_RECORD_LIMITS.output + 10));
+  const storage = memoryStorage(), key = 'agents.runs.glitch-cut';
+  const saved = saveRunHistory(history, storage, key, { attachment: (_url, record) => small.get(record.hash) });
+  assert.deepEqual({ ...saved, chars: saved.chars > 0 }, { saved: 3, trimmed: 0, dropped: 1, chars: true, error: null });
+  // "Reload": a new history reads the strip back, newest first, with the same hashes and kept thumbnails only.
+  const reloaded = createRunHistory({ limit: 8 });
+  const keepPicture = value => { if (typeof value !== 'string' || !value.startsWith('data:image/')) throw new TypeError('no picture'); return value; };
+  const back = loadRunHistory(reloaded, storage, key, { attachment: keepPicture });
+  assert.deepEqual({ ...back, evicted: back.evicted.length }, { loaded: 2, skipped: 1, evicted: 0, error: null });
+  assert.deepEqual(reloaded.list().map(entry => entry.record.settings.amount), [30, 10]);
+  assert.equal(reloaded.list()[0].attachment, thumb(2000));
+  // Nothing saved under a key leaves the history alone.
+  assert.deepEqual(loadRunHistory(reloaded, storage, 'other'), { loaded: 0, skipped: 0, evicted: [], error: null });
+  assert.equal(reloaded.size, 2);
+  // A budget keeps the newest runs; a full storage halves the list until it fits.
+  const tight = saveRunHistory(history, memoryStorage(), key, { attachment: (_url, record) => small.get(record.hash), maxChars: 3000 });
+  assert.ok(tight.saved >= 1 && tight.saved < 3 && tight.trimmed === 3 - tight.saved && tight.chars <= 3000, JSON.stringify(tight));
+  const full = memoryStorage({ quota: JSON.stringify(history.toJSON()).length - 1 });
+  const halved = saveRunHistory(history, full, key);
+  assert.equal(halved.saved, 1); assert.equal(halved.error, 'QuotaExceededError'); assert.equal(full.writes.length, 2);
+  assert.equal(JSON.parse(full.items.get(key)).runs[0].record.hash, run(30).hash, 'the newest run is the one kept');
+  const none = memoryStorage({ quota: 10 }); none.items.set(key, 'stale');
+  assert.deepEqual(saveRunHistory(history, none, key), { saved: 0, trimmed: 3, dropped: 0, chars: 0, error: 'QuotaExceededError' });
+  assert.equal(none.items.has(key), false, 'a save that cannot fit removes the stale one');
+  // A private window refuses storage: both calls report it and never throw.
+  const blocked = memoryStorage({ blocked: true });
+  assert.equal(saveRunHistory(history, blocked, key).error, 'SecurityError');
+  assert.equal(loadRunHistory(createRunHistory(), blocked, key).error, 'SecurityError');
+  // An empty strip removes its key; a broken save is removed; a newer save is kept for the newer page.
+  const store = memoryStorage(); store.items.set(key, '{"version":1,"runs":[]}');
+  assert.equal(saveRunHistory(createRunHistory(), store, key).saved, 0); assert.equal(store.items.has(key), false);
+  store.items.set(key, '{broken');
+  assert.equal(loadRunHistory(createRunHistory(), store, key).error, 'SyntaxError'); assert.equal(store.items.has(key), false);
+  store.items.set(key, '{"version":2,"runs":[]}');
+  assert.equal(loadRunHistory(createRunHistory(), store, key).error, 'RangeError'); assert.equal(store.items.has(key), true);
+  // Programming mistakes still throw.
+  assert.throws(() => saveRunHistory({}, storage, key), TypeError);
+  assert.throws(() => saveRunHistory(history, {}, key), TypeError);
+  assert.throws(() => saveRunHistory(history, storage, ''), TypeError);
+  assert.throws(() => saveRunHistory(history, storage, 'k'.repeat(RUN_STORAGE_LIMITS.key + 1)), TypeError);
+  assert.throws(() => saveRunHistory(history, storage, key, { maxChars: 10 }), RangeError);
+  assert.throws(() => loadRunHistory(history, { getItem: 1 }, key), TypeError);
 });
 
 // Remix links: a token whose payload is plain JSON we can forge, to test the decoder's checks directly.

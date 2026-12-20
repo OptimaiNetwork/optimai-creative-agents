@@ -128,7 +128,7 @@ A broader host can add these reviewed runtime adapters:
 | Asset search | `asset-search` → `createAssetIndex`, `readImageFeatures`, `describeImage`, `parseAssetQuery`, `loadAssetIndex` | Find a creator's own images by color, shade, tone, shape and name with reasons and the words it could not use; takes any embedding model's vectors, tied to that model; storable JSON; Node and browser, no model |
 | Search by meaning | `asset-embedder` → `createAssetEmbedder`, `assetEmbedderPlan`, `isAssetEmbedderCached`, `siglipMatchChance`, `SIGLIP_MODEL` | SigLIP base (Apache-2.0) image and text embeddings on the optional `onnxruntime-web@1.31.1` peer, pinned and verified, downloaded per half only when asked (168 MB with WebGPU, 213 MB without), for `createAssetIndex` |
 | Video export | `video-export` → `probeVideoExport`, `exportCanvasVideo`, `encodeCanvasVideo`, `recordCanvasVideo`, `chooseRecorderType`, `readMediaForExport`, `waitMediaReady`, `rewindMedia`, `waitForExportSetup`, `videoExportFilename`, `saveBlob` | MP4 or WebM from a canvas: frame by frame through WebCodecs with the optional `mediabunny` peer, or a real-time MediaRecorder fallback with bounded input, a real rewind and cancellable setup; errors carry a stable `code` |
-| Run records | `run-record` → `createRunRecord`, `digestInputs` (bounded for audio/video), `parseRunRecord`, `createRunHistory` (`toJSON`/`fromJSON`), `runRecipeValues`, `encodeRecipeLink`, `decodeRecipeLink`; `canvas-lab` → `canvasLabRecipeValues` | A stable hash per result over template, settings, seed, SDK version and an input digest; tamper-checked JSON; a de-duplicated run list; settings back to recipe values for Remix; remix links; Node and browser |
+| Run records | `run-record` → `createRunRecord`, `digestInputs` (bounded for audio/video), `parseRunRecord`, `createRunHistory` (`toJSON`/`fromJSON`), `saveRunHistory`/`loadRunHistory` (Web Storage that never throws), `runRecipeValues`, `encodeRecipeLink`, `decodeRecipeLink`; `canvas-lab` → `canvasLabRecipeValues` | A stable hash per result over template, settings, seed, SDK version and an input digest; tamper-checked JSON; a de-duplicated run list; settings back to recipe values for Remix; remix links; Node and browser |
 | Batches and ZIPs | `batch` → `runRecipeBatch`, `createBatchZip`, `batchRecipe`, `batchOperation`; `zip` → `createStoreZip`, `storeZipBytes`, `crc32`, `zipNameProblem` | One recipe over up to 100 pictures, two to four at a time, with per-picture results and run records; a store-only, deterministic ZIP with a manifest; Node and browser. See [one recipe, many pictures](./runtimes.md#one-recipe-many-pictures) |
 | Settings forms | `form-schema` → `getAgentFormSchema`, `listFormFields`, `getAgentFieldRoles`, `plainFormSchema` | JSON Schema 2020-12 per template with control, step, group and role hints; one source for builders, docs, MCP and host gates; Node and browser |
 | Capability probe | `capabilities` → `probeCreativeCapabilities`, `detectCreativeCapabilities`, `assessAgentCapabilities`, `modelSetupEnvironment` | What this browser and device can run (WebGPU adapter, WebGL, WebCodecs, OffscreenCanvas, `ctx.filter`, camera, memory, Save-Data) and the card words for each template, without asking for any permission; browser, testable in Node |
@@ -409,14 +409,25 @@ const { values, extra } = canvasLabRecipeValues(record.templateId, record.settin
 
 Audio and video need no special path: `digestInputs` reads a clip above 128 KB by its type, size and first and last 64 KB (`MEDIA_DIGEST_WINDOW`), so a ten-minute song digests at once and the record stays stable. Pass `{ media: file, duration }` when you know the length in seconds (it joins the digest, to the millisecond), or `bounded: false` to read every byte. A change only in the middle of a long clip keeps its digest; that is the trade for not reading the whole file.
 
-To keep the strip across a reload, save it and load it back:
+To keep the strip across a reload, save it to Web Storage after each run and load it when the workspace opens:
 
 ```js
-sessionStorage.setItem('runs', JSON.stringify(history));          // records and times; preview URLs never go in
-const { loaded, skipped, evicted } = history.fromJSON(sessionStorage.getItem('runs') ?? '{"version":1,"runs":[]}');
+import { loadRunHistory, saveRunHistory } from '@optimai/creative-agents/run-record';
+
+const key = 'my-app.runs.glitch-cut', small = new Map();      // record hash → a 64 px JPEG data URL (≈2–3 KB)
+small.set(record.hash, tinyCanvas.toDataURL('image/jpeg', 0.7));
+saveRunHistory(history, sessionStorage, key, { attachment: (url, run) => small.get(run.hash) });
+// → { saved, trimmed, dropped, chars, error }
+
+loadRunHistory(history, sessionStorage, key, {
+  attachment: value => { if (!String(value).startsWith('data:image/')) throw new TypeError('no picture'); return value; },
+});
+// → { loaded, skipped, evicted, error }
 ```
 
-`toJSON({ attachment })` may keep a small JSON value per run (a file name, say; at most 4 KB). `fromJSON` re-checks every record with `parseRunRecord`, skips a changed, duplicate or malformed one, keeps the newest `limit`, and hands back the runs it replaced as `evicted`. Loaded runs are settled, so a new run never replaces one.
+`saveRunHistory` never throws for storage. It trims the oldest runs to `maxChars` (256K characters by default), halves the list each time the storage refuses a write (full, or a private window) and names the last refusal in `error`. A per-run `attachment` value over 4 KB is left out of that run (`dropped`) instead of failing the save, and an empty history removes the key. `loadRunHistory` leaves the history alone when nothing is saved. It removes a broken save, and keeps a save written by a newer SDK for the page that wrote it (`error: 'RangeError'`). An `attachment` function that throws skips that run, so a run whose thumbnail did not fit is not shown without one. Keep thumbnails small, and leave live-camera runs out of storage if a face should not outlive the page.
+
+Underneath, `toJSON({ attachment })` gives plain JSON (records and times; preview URLs never go in unless mapped to a small value of at most 4 KB) and `fromJSON(value, { attachment })` reads it back. `fromJSON` re-checks every record with `parseRunRecord`, skips a changed, duplicate or malformed one, keeps the newest `limit`, and hands back the runs it replaced as `evicted`. Loaded runs are settled, so a new run never replaces one.
 
 For Remix, `canvasLabRecipeValues` turns canvas engine settings back into the template's v1 recipe values (engine names such as `push` become recipe names such as *camera move*) and returns the engine-only settings that differ from the defaults as `extra`; `runRecipeValues` does the same split for any template without aliases. A run record is provenance, not a manifest.
 

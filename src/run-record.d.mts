@@ -62,6 +62,21 @@ export declare const RUN_HISTORY_VERSION: 1;
 export type SavedRunHistory = { version: 1; runs: { record: RunRecord; at: number; attachment?: unknown }[] };
 /** `limit` 1–100 (default 12). With `settleMs`, a run made within that time of the previous one replaces it. */
 export function createRunHistory<A = unknown>(options?: { limit?: number; settleMs?: number; now?: () => number }): RunHistory<A>;
+/** Web Storage or anything shaped like it (sessionStorage, localStorage, a Map wrapper). */
+export type RunStorage = { getItem(key: string): string | null; setItem(key: string, value: string): void; removeItem?(key: string): void };
+/** Default save budget 256K characters (`maxChars` up to 4M); keys up to 200 characters. */
+export declare const RUN_STORAGE_LIMITS: Readonly<{ chars: 262144; maxChars: 4194304; key: 200 }>;
+/**
+ * Save the strip under `key`: oldest runs are trimmed to `maxChars`, a refused write (a full or private storage)
+ * halves the list and tries again, and an `attachment` value over 4 KB is left out (`dropped`). Never throws for
+ * storage; `error` names the last refusal. An empty history removes the key.
+ */
+export function saveRunHistory<A>(history: RunHistory<A>, storage: RunStorage, key: string, options?: { attachment?: (attachment: A, record: RunRecord) => unknown; maxChars?: number }): { saved: number; trimmed: number; dropped: number; chars: number; error: string | null };
+/**
+ * Load a saved strip with every record re-checked. Nothing saved leaves `history` alone; a broken save is removed,
+ * and a save from a newer SDK is kept and reported as `error: 'RangeError'`. Release every `evicted` attachment.
+ */
+export function loadRunHistory<A>(history: RunHistory<A>, storage: RunStorage, key: string, options?: { attachment?: (saved: unknown, record: RunRecord) => A }): { loaded: number; skipped: number; evicted: RunHistoryEntry<A>[]; error: string | null };
 export declare const REMIX_LINK_VERSION: 1;
 export declare const REMIX_LINK_LIMITS: Readonly<{ chars: 2048; json: 8192 }>;
 type Values = Record<string, string | number>;

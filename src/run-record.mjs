@@ -242,6 +242,57 @@ export const RUN_HISTORY_VERSION = 1;
 const RUN_HISTORY_CHARS = RUN_RECORD_LIMITS.history * (RUN_RECORD_LIMITS.settings + RUN_RECORD_LIMITS.output * 2 + 512);
 
 /*
+ * Keeping a strip across a reload: Web Storage (sessionStorage, localStorage or anything with getItem/setItem)
+ * is small, may be full, and may throw in a private window. Saving trims the oldest runs to `maxChars`, then
+ * halves the list on every refused write, so it never throws for storage; a value too large to keep is left
+ * out run by run instead of failing the save.
+ */
+export const RUN_STORAGE_LIMITS = Object.freeze({ chars: 256 * 1024, maxChars: 4 * 1024 * 1024, key: 200 });
+function storageArgs(history, storage, key, write) {
+  if (typeof history?.toJSON !== 'function' || typeof history.fromJSON !== 'function') throw new TypeError('Pass a history from createRunHistory.');
+  if (typeof storage?.getItem !== 'function' || (write && typeof storage.setItem !== 'function')) throw new TypeError('storage needs getItem and setItem, like sessionStorage.');
+  if (typeof key !== 'string' || !key || key.length > RUN_STORAGE_LIMITS.key) throw new TypeError(`key must be 1–${RUN_STORAGE_LIMITS.key} characters.`);
+}
+const storageError = reason => (reason && typeof reason.name === 'string' && reason.name) || 'Error';
+const forget = (storage, key) => { try { storage.removeItem?.(key); } catch { /* A storage that cannot forget keeps the old save; the next save replaces it. */ } };
+
+/** Save `history` under `key`, newest runs first. Returns what fit; never throws for a full or blocked storage. */
+export function saveRunHistory(history, storage, key, { attachment, maxChars = RUN_STORAGE_LIMITS.chars } = {}) {
+  storageArgs(history, storage, key, true);
+  if (!Number.isInteger(maxChars) || maxChars < 1024 || maxChars > RUN_STORAGE_LIMITS.maxChars) throw new RangeError(`maxChars must be a whole number from 1024 to ${RUN_STORAGE_LIMITS.maxChars}.`);
+  let dropped = 0;
+  const keep = typeof attachment !== 'function' ? undefined : (value, record) => {
+    try { const kept = attachment(value, record); if (kept !== undefined) bounded({ kept }, 'attachment', RUN_RECORD_LIMITS.output); return kept; }
+    catch { dropped++; return undefined; }
+  };
+  const data = history.toJSON({ attachment: keep }), total = data.runs.length;
+  if (!total) { forget(storage, key); return { saved: 0, trimmed: 0, dropped, chars: 0, error: null }; }
+  let text = JSON.stringify(data);
+  while (text.length > maxChars && data.runs.length) { data.runs.pop(); text = JSON.stringify(data); }
+  let error = null;
+  while (data.runs.length) {
+    try { storage.setItem(key, text); return { saved: data.runs.length, trimmed: total - data.runs.length, dropped, chars: text.length, error }; }
+    catch (reason) { error = storageError(reason); data.runs.length = Math.floor(data.runs.length / 2); text = JSON.stringify(data); }
+  }
+  forget(storage, key);
+  return { saved: 0, trimmed: total, dropped, chars: 0, error: error ?? 'TooLarge' };
+}
+
+/**
+ * Load a saved strip into `history` (see `fromJSON`). Nothing saved leaves `history` as it is. A broken save is
+ * removed; one written by a newer SDK is kept for that page and reported as `error: 'RangeError'`.
+ */
+export function loadRunHistory(history, storage, key, { attachment } = {}) {
+  storageArgs(history, storage, key, false);
+  const none = error => ({ loaded: 0, skipped: 0, evicted: [], error });
+  let text;
+  try { text = storage.getItem(key); } catch (reason) { return none(storageError(reason)); }
+  if (text === null || text === undefined) return none(null);
+  try { return { ...history.fromJSON(String(text), { attachment }), error: null }; }
+  catch (reason) { if (!(reason instanceof RangeError)) forget(storage, key); return none(storageError(reason)); }
+}
+
+/*
  * Remix links: a recipe's settings as a short, URL-safe string, so a creator can share a look without a file.
  * `r1z.<base64url>` is deflate-raw (the built-in CompressionStream) and `r1j.<base64url>` is plain UTF-8 JSON;
  * the shorter one wins, and both decode everywhere DecompressionStream exists. Pictures never travel; free-text
