@@ -18,7 +18,7 @@
  */
 import { GRADE_LIMITS, gradePixels, isIdentityGrade, resolveGrade } from './color-grade.mjs';
 import { applyLut } from './lut.mjs';
-import { bayerMatrix, blueNoiseMatrix, planPrintGrain, printDarkTable, printPixels, printToneLevels, resolvePrint } from './print.mjs';
+import { bayerMatrix, blueNoiseMatrix, planPrintGrain, PRINT_DOTS, PRINT_ELLIPSE, printDarkTable, printPixels, printScreen, printToneLevels, resolvePrint } from './print.mjs';
 
 export const GPU_PIXEL_LIMITS = Object.freeze({ pixels: 16_000_000, workgroup: 64, dispatch: 65535, side: 8192 });
 
@@ -165,6 +165,7 @@ struct Print {
   ink: vec4<u32>, paper: vec4<u32>, inkB: vec4<u32>,
   grainA: vec4<u32>, grainB: vec4<u32>, shift: vec4<i32>,
   absA: vec4<f32>, absB: vec4<f32>, dots: vec4<f32>,
+  screen: vec4<f32>,
 };
 @group(0) @binding(0) var<storage, read_write> pixels: array<u32>;
 @group(0) @binding(1) var<uniform> p: Print;
@@ -277,18 +278,28 @@ fn halftone(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocation_inde
   if (index >= p.count) { return; }
   let x = index % p.width; let y = index / p.width;
   let c = 0.70710678118654752; let cell = f32(p.cell); let hw = cell / 2.0; let px = f32(x) + 0.5; let py = f32(y) + 0.5;
-  // Sums before the product: a fused multiply-add would turn a dot centre of exactly 0 into ±1e-7 and grow its box a row.
-  let u = (px + py) * c / cell; let v = (py - px) * c / cell; let cu = floor(u) + 0.5; let cv = floor(v) + 0.5;
-  let cx = (cu - cv) * c * cell; let cy = (cu + cv) * c * cell;
+  // screen: cos, sin, 1 on the classic 45° screen, dot shape (0 round, 1 ellipse, 2 line).
+  var u = 0.0; var v = 0.0; var cu = 0.0; var cv = 0.0; var cx = 0.0; var cy = 0.0;
+  if (p.screen.z > 0.5) {
+    // Sums before the product: a fused multiply-add would turn a dot centre of exactly 0 into ±1e-7 and grow its box a row.
+    u = (px + py) * c / cell; v = (py - px) * c / cell; cu = floor(u) + 0.5; cv = floor(v) + 0.5;
+    cx = (cu - cv) * c * cell; cy = (cu + cv) * c * cell;
+  } else {
+    let co = p.screen.x; let si = p.screen.y;
+    u = (px * co + py * si) / cell; v = (py * co - px * si) / cell; cu = floor(u) + 0.5; cv = floor(v) + 0.5;
+    cx = (cu * co - cv * si) * cell; cy = (cu * si + cv * co) * cell;
+  }
   let w = i32(p.width); let h = i32(p.height);
   let x0 = clamp(i32(floor(cx - hw)), 0, w - 1); let y0 = clamp(i32(floor(cy - hw)), 0, h - 1);
   let x1 = max(x0 + 1, min(w, i32(ceil(cx + hw)))); let y1 = max(y0 + 1, min(h, i32(ceil(cy + hw))));
   let box = sumAt(u32(x1), u32(y1)) - sumAt(u32(x1), u32(y0)) - sumAt(u32(x0), u32(y1)) + sumAt(u32(x0), u32(y0));
   // GPU division is not correctly rounded: a white box can come out a hair over 1, and sqrt of the negative would erase the dot.
   let t = gain(clamp(1.0 - f32(box) / (f32((x1 - x0) * (y1 - y0)) * 255.0), 0.0, 1.0)); let fu = u - cu; let fv = v - cv;
-  var cover = 0.0; let PI = 3.14159265358979;
-  if (t <= 0.5) { cover = sqrt(t / PI) * cell - sqrt(fu * fu + fv * fv) * cell + 0.5; }
-  else { let du = 0.5 - abs(fu); let dv = 0.5 - abs(fv); cover = 1.0 - (sqrt((1.0 - t) / PI) * cell - sqrt(du * du + dv * dv) * cell + 0.5); }
+  var cover = 0.0; let PI = 3.14159265358979; let shape = u32(p.screen.w); let e = ${PRINT_ELLIPSE}; let ellipse = shape == 1u;
+  let area = select(PI, PI * e, ellipse);
+  if (shape == 2u) { cover = (t / 2.0 - abs(fu)) * cell + 0.5; }
+  else if (t <= 0.5) { let sv = select(fv, fv / e, ellipse); cover = sqrt(t / area) * cell - sqrt(fu * fu + sv * sv) * cell + 0.5; }
+  else { let du = 0.5 - abs(fu); let dv = 0.5 - abs(fv); let su = select(du, du / e, ellipse); cover = 1.0 - (sqrt((1.0 - t) / area) * cell - sqrt(su * su + dv * dv) * cell + 0.5); }
   let k = i32(floor(clamp(cover, 0.0, 1.0) * 256.0 + 0.5));
   let ink = vec3<i32>(p.ink.xyz); let paper = vec3<i32>(p.paper.xyz);
   let printed = vec3<u32>(paper + (((ink - paper) * k + vec3<i32>(128)) >> vec3<u32>(8u)));
@@ -298,15 +309,15 @@ fn halftone(@builtin(workgroup_id) wg: vec3<u32>, @builtin(local_invocation_inde
 
 const hexRgb = hex => [1, 3, 5].map(index => parseInt(hex.slice(index, index + 2), 16));
 /**
- * Everything `print()` hands the shader for one frame: the 192-byte settings block, the work-buffer
+ * Everything `print()` hands the shader for one frame: the 208-byte settings block, the work-buffer
  * layout and the dispatch sizes. `settings` is a `resolvePrint` result.
  */
 export function gpuPrintPlan(settings, width, height) {
   const { look, scale } = settings, count = width * height;
   if (!Object.hasOwn(LOOK_CODE, look)) throw new RangeError('Floyd–Steinberg runs on the CPU; the graphics card prints riso, halftone, bayer and blue-noise.');
   const halftone = look === 'halftone', gw = Math.ceil(width / scale), gh = Math.ceil(height / scale), cells = halftone ? 0 : gw * gh, stride = width + 1;
-  const base = 256, words = base + (halftone ? stride * (height + 1) : cells), grain = planPrintGrain(look, settings.seed, width);
-  const buffer = new ArrayBuffer(192), u = new Uint32Array(buffer), i = new Int32Array(buffer), f = new Float32Array(buffer);
+  const base = 256, words = base + (halftone ? stride * (height + 1) : cells), grain = planPrintGrain(look, settings.seed, width, settings.misregister ?? null);
+  const buffer = new ArrayBuffer(208), u = new Uint32Array(buffer), i = new Int32Array(buffer), f = new Float32Array(buffer);
   const [inkA, inkB] = look === 'riso' ? settings.inks : [settings.ink, settings.ink];
   u.set([width, height, gw, gh, LOOK_CODE[look], scale, scale * 4, Math.round(settings.amount / 100 * 256), count, cells, base, stride], 0);
   u.set(hexRgb(inkA), 12); u.set(hexRgb(settings.paper), 16); u.set(hexRgb(inkB), 20);
@@ -316,6 +327,9 @@ export function gpuPrintPlan(settings, width, height) {
   const A = hexRgb(inkA).map(value => 1 - value / 255), B = hexRgb(inkB).map(value => 1 - value / 255), dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
   const aa = dot(A, A), bb = dot(B, B), ab = dot(A, B);
   f.set([...A, settings.dotGain, ...B, 0, aa, bb, ab, aa * bb - ab * ab], 36);
+  // The halftone screen: settings from before angle and dot existed print the classic round 45° screen.
+  const angle = settings.angle ?? 45;
+  f.set([...printScreen(angle), angle === 45 ? 1 : 0, Math.max(0, PRINT_DOTS.indexOf(settings.dot ?? 'round'))], 48);
   const passes = halftone ? [['histogram', count], ['rows', height], ['cols', width], ['halftone', count]] : [['histogram', count], ['cells', cells], ['dither', count]];
   return { buffer, words, base, satWords: halftone ? stride * (height + 1) : 0, passes: passes.map(([entry, threads]) => ({ entry, dispatch: gpuPixelDispatch(threads) })) };
 }
@@ -462,7 +476,7 @@ export async function createGpuPixelProcessor({ gpu = globalThis.navigator?.gpu,
     fixed.set(bayerMatrix(8), 0); fixed.set(blueNoiseMatrix(64), TABLE.noise - TABLE.bayer);
     device.queue.writeBuffer(tables, TABLE.bayer * 4, fixed);
     const counts = device.createBuffer({ size: 1024, usage: usage(['MAP_READ', MAP_READ], ['COPY_DST', COPY_DST]) });
-    return printer = { layout, pipelines, tables, counts, work: null, workBytes: 0, uniform: device.createBuffer({ size: 192, usage: usage(['UNIFORM', UNIFORM], ['COPY_DST', COPY_DST]) }) };
+    return printer = { layout, pipelines, tables, counts, work: null, workBytes: 0, uniform: device.createBuffer({ size: 208, usage: usage(['UNIFORM', UNIFORM], ['COPY_DST', COPY_DST]) }) };
   }
   // The print passes over a frame already in the pixel buffer. `first` adds passes before the histogram (a frame's unpack and grade);
   // `last` ends the second submit (a copy to the read-back buffer, or the canvas draw).

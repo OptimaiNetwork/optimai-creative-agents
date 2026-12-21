@@ -172,7 +172,7 @@ function fieldPhrase(field, value) {
     if (/\(mm\)/i.test(field.label)) return `${label} ${value} mm`;
     return `${label} ${/\(%\)/.test(field.label) || (field.min === 0 && field.max === 100) ? percent(value) : value}`;
   }
-  if (['color', 'background', 'inks'].includes(field.id) || /^#[0-9a-f]{6}$/i.test(value)) return colorName(value) ? `${label} ${colorName(value)}` : text(value) && `${label} ${text(value)}`;
+  if (['color', 'background', 'paper', 'inks'].includes(field.id) || /^#[0-9a-f]{6}$/i.test(value)) return colorName(value) ? `${label} ${colorName(value)}` : text(value) && `${label} ${text(value)}`;
   if (field.type === 'select') return text(value) && `${label} ${text(value)}`;
   return quote(value) && `${label} ${quote(value)}`;
 }
@@ -214,6 +214,8 @@ export function describeAgentOutput(id, values = {}, details = {}) {
     const value = Object.hasOwn(values, field.id) ? values[field.id] : field.default;
     if (lines && ['title', 'text'].includes(field.id)) return `${field.label.toLowerCase()} ${quote(lines)}`;
     if (field.id === 'mirror') return value === 'yes' ? 'mirrored' : '';
+    // Print Shop's paper and screen settings are named only when changed from the defaults.
+    if (['paper', 'angle', 'dot', 'register'].includes(field.id) && value === field.default) return '';
     return fieldPhrase(field, value);
   });
   if (kind === 'camera' && reduced) parts.push('held still for reduced motion');

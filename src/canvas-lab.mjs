@@ -7,7 +7,7 @@ import { chooseTitleInk, placeTextBlock, TEXT_POSITIONS } from './text-placement
 import { canvasMeasure, fitTitle } from './typeset.mjs';
 import { runRecipeValues } from './run-record.mjs';
 import { GLITCH_EFFECTS, GLITCH_LIMITS, GLITCH_TREATMENTS, glitchPixels, planGlitch } from './glitch.mjs';
-import { PRINT_LOOKS, PRINT_STYLES, printPixels, resolvePrint, RISO_INKS } from './print.mjs';
+import { PRINT_ANGLE, PRINT_DOTS, PRINT_LOOKS, PRINT_PAPER, PRINT_STYLES, printPixels, resolvePrint, RISO_INKS } from './print.mjs';
 import { createProgressReporter } from './progress.mjs';
 import { composeTransition, resolveTransition, TRANSITION_DIRECTIONS, TRANSITION_LIMITS, TRANSITION_PACES, TRANSITION_STYLES, TRANSITION_TECHNIQUES, transitionClipTime, transitionProgress, transitionTimes, TRANSITION_CLIP } from './transition.mjs';
 
@@ -46,7 +46,17 @@ export function canvasLabSettings(operation, values = {}) {
     sort: Object.hasOwn(PALETTE_ORDERS, values.sort ?? '') ? PALETTE_ORDERS[values.sort] : option('sort', 'weight', PALETTE_SORTS),
     count: (() => { const value = number('count', 6, PALETTE_LIMITS.minColors, PALETTE_LIMITS.colors); if (!Number.isInteger(value)) throw new Error(`count must be a whole number from ${PALETTE_LIMITS.minColors} to ${PALETTE_LIMITS.colors}.`); return value; })(),
     frames: (() => { const value = number('frames', 5, 0, TRANSITION_LIMITS.frames); if (!Number.isInteger(value) || value === 1) throw new Error(`frames must be 0 or a whole number from 2 to ${TRANSITION_LIMITS.frames}.`); return value; })(),
+    ...(operation === 'print' ? printPaperSettings(values, option, number) : {}),
   };
+}
+/** Riso register names and the misregistration each one prints (`null`: the seeded, width-scaled default). */
+export const PRINT_REGISTERS = Object.freeze({ natural: null, exact: 0, '1 px': 1, '2 px': 2, '3 px': 3, '4 px': 4 });
+// Paper, screen angle, dot shape and riso register, kept only when they differ from the defaults, so earlier print runs keep their records.
+function printPaperSettings(values, option, number) {
+  const paper = String(values.paper ?? PRINT_PAPER).toLowerCase().replace(/^#([a-f0-9])([a-f0-9])([a-f0-9])$/, '#$1$1$2$2$3$3');
+  if (!/^#[a-f0-9]{6}$/.test(paper)) throw new Error('Choose a six-digit hex paper color.');
+  const angle = number('angle', PRINT_ANGLE, 0, 90), dot = option('dot', 'round', PRINT_DOTS), register = option('register', 'natural', Object.keys(PRINT_REGISTERS));
+  return { ...(paper !== PRINT_PAPER ? { paper } : {}), ...(angle !== PRINT_ANGLE ? { angle } : {}), ...(dot !== 'round' ? { dot } : {}), ...(register !== 'natural' ? { register } : {}) };
 }
 /** Map portable recipe settings to the actual canvas engine, including v1 aliases. */
 export function canvasLabRecipeSettings(templateId, values = {}) {
@@ -70,7 +80,7 @@ export function canvasLabRecipeSettings(templateId, values = {}) {
     treatment, amount, mix: settings.mix ?? 50,
     ...(operation === 'transition' ? { transition: settings.transition, pace: settings.pace } : {}),
     ...(operation === 'glitch' ? { effect: settings.effect, seed: settings.seed } : {}),
-    ...(operation === 'print' ? { look: settings.look, inks: settings.inks, scale: settings.scale, seed: settings.seed } : {}),
+    ...(operation === 'print' ? { look: settings.look, inks: settings.inks, scale: settings.scale, seed: settings.seed, paper: settings.paper, angle: settings.angle, dot: settings.dot, register: settings.register } : {}),
     ...(operation === 'palette' ? { count: settings.count, sort: settings.sort } : {}),
   });
 }
@@ -268,7 +278,8 @@ export async function runCanvasLab(operation, files = [], values = {}, options) 
       glitch = { effect: plan.effect, seed: plan.seed, amount: plan.amount, engine: frame ? 'pixels' : 'bands' };
     } else if (operation === 'print') {
       fit(ctx, images[0], 0, 0, width, height, false, focus[0]);
-      const plan = resolvePrint({ look: settings.look, scale: settings.scale, amount: settings.amount, seed: settings.seed, ink: settings.color, inks: settings.inks });
+      const plan = resolvePrint({ look: settings.look, scale: settings.scale, amount: settings.amount, seed: settings.seed, ink: settings.color, inks: settings.inks,
+        paper: settings.paper, angle: settings.angle, dot: settings.dot, misregister: PRINT_REGISTERS[settings.register ?? 'natural'] });
       let frame = null;
       if (readable(ctx)) try { frame = ctx.getImageData(0, 0, width, height); } catch { frame = null; }
       // A print is made of pixels; drawing an unprinted image here would pass it off as a print.
@@ -276,7 +287,8 @@ export async function runCanvasLab(operation, files = [], values = {}, options) 
       if (processor) { await processor.print(frame.data, width, height, plan, { signal }); pixelBackend = processor.printBackend(plan); }
       else printPixels(frame.data, width, height, plan, frame.data);
       abort(signal); ctx.putImageData(frame, 0, 0);
-      print = { look: plan.look, scale: plan.scale, amount: plan.amount, seed: plan.seed, ...(plan.look === 'riso' ? { inks: [...plan.inks] } : { ink: plan.ink }), paper: plan.paper };
+      print = { look: plan.look, scale: plan.scale, amount: plan.amount, seed: plan.seed, ...(plan.look === 'riso' ? { inks: [...plan.inks] } : { ink: plan.ink }), paper: plan.paper,
+        ...(plan.look === 'halftone' && plan.angle !== 45 ? { angle: plan.angle } : {}), ...(plan.look === 'halftone' && plan.dot !== 'round' ? { dot: plan.dot } : {}), ...(plan.look === 'riso' && plan.misregister !== null ? { misregister: plan.misregister } : {}) };
     } else if (operation === 'palette') {
       // Colors come from the whole photo, not the crop the card shows.
       const size = palettePixelSize(images[0].width, images[0].height);

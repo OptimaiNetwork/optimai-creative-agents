@@ -32,6 +32,8 @@ import { createReframeRenderer, drawReframeComparison, drawReframedFrame, planRe
 import { decodeMediaAudio, seekMedia } from '@optimai/creative-agents/video-export';
 import { createLoopRenderer, describeLoop, drawLoopTimeline, findLoop, loopFrameAt, loopRecipeSettings, planVideoLoop, renderLoopFrame, type Loop } from '@optimai/creative-agents/loop';
 import { checkConstrainedSchema, maxJsonLength, writingFormat } from '@optimai/creative-agents/writing-schema';
+import { PRINT_DOTS, printPixels, printScreen, resolvePrint, type PrintDot } from '@optimai/creative-agents/print';
+import { PRINT_REGISTERS } from '@optimai/creative-agents/canvas-lab';
 
 // Build and validate a recipe.
 const recipe: AgentManifest = createAgentManifest('poster-lab', { id: 'sunrise-poster', title: 'Sunrise Poster', brief: 'Warm first light.' });
@@ -230,4 +232,15 @@ export async function perfectLoop(video: HTMLVideoElement, partner: HTMLVideoEle
   // @ts-expect-error seams are auto, always or never
   findLoop([], { crossfade: 'sometimes' });
   return `${describeLoop(loop)} ${quick.period} ${marks.seamX} ${renderer.frames}`;
+}
+
+// Print Shop paper and screen: a turned line screen on cream paper, and a riso in perfect register.
+export function printPaperAndScreen(rgba: Uint8ClampedArray, width: number, height: number) {
+  const dot: PrintDot = PRINT_DOTS[2];
+  printPixels(rgba, width, height, { look: 'halftone', angle: 15, dot, paper: '#fff8e8' }, rgba);
+  const settings = resolvePrint({ look: 'riso', misregister: PRINT_REGISTERS.exact });
+  const [cos, sin] = printScreen(settings.angle);
+  // @ts-expect-error dots are round, ellipse or line
+  resolvePrint({ dot: 'square' });
+  return `${settings.misregister ?? 'natural'} ${cos + sin}`;
 }

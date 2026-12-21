@@ -373,17 +373,26 @@ glitchPixels(image.data, width, height, plan, image.data);              // in pl
 
 ### Print looks
 
-Print Shop prints one still image on warm paper (`#f4efe6`). `look` picks the process:
+Print Shop prints one still image on paper (`paper`, default a warm `#f4efe6`). `look` picks the process:
 
 | `look` | Recipe name | What it draws |
 | --- | --- | --- |
-| `riso` | *riso duotone* | The image separated into two inks (`inks`: *pink + blue*, *orange + teal*, *yellow + purple* or *red + black*), each laid down as blue-noise grain and multiplied on the paper, with the first ink a few pixels off register |
-| `halftone` | *halftone dots* | Round dots on a 45° screen, sized by each cell's mean tone; past 50% the paper shows through as round holes |
+| `riso` | *riso duotone* | The image separated into two inks (`inks`: *pink + blue*, *orange + teal*, *yellow + purple* or *red + black*), each laid down as blue-noise grain and multiplied on the paper, with the first ink a few pixels off register (`register`) |
+| `halftone` | *halftone dots* | Dots on a turned screen (`angle`, default 45°), sized by each cell's mean tone: `round` dots, past 50% round holes; `ellipse` dots that chain along the screen in the midtones; or `line`s that widen with the tone (`dot`) |
 | `floyd-steinberg` | *error diffusion* | Floyd–Steinberg error diffusion, serpentine so the error never streaks one way |
 | `bayer` | *ordered dither* | An 8 × 8 Bayer threshold: the crisp crosshatch of early screens |
 | `blue-noise` | *blue-noise grain* | A 64 × 64 void-and-cluster threshold tile: even grain without a visible pattern |
 
-The one-color looks print in `color` (default `#1f2433`). `scale` (1–12, default 3) is the dither cell in pixels; halftone cells are four times larger. `amount` (0–100, default 100) mixes the print over the original, and 0 is the untouched image. `seed` (0–999999, default 1) moves and turns the blue-noise tile and sets the riso misregistration: the same image and settings give identical bytes on every engine. Tones are stretched between their 0.5th and 99.5th percentiles first, so flat photos still print with a full range, and midtones are then lightened as prepress does for dot gain (`dotGain`, 0–1, default 0.45: coverage becomes x·(1 − g) + x²·g; 0 prints tones linearly), so a moody photo still shows its faces. A print needs pixel reads: on a canvas that cannot read them, Print Shop fails with a clear message rather than exporting the unprinted image. The result adds `output.print` (`{ look, scale, amount, seed, inks | ink, paper }`).
+The one-color looks print in `color` (default `#1f2433`). `scale` (1–12, default 3) is the dither cell in pixels; halftone cells are four times larger. `amount` (0–100, default 100) mixes the print over the original, and 0 is the untouched image. `seed` (0–999999, default 1) moves and turns the blue-noise tile and sets the riso misregistration: the same image and settings give identical bytes on every engine. Tones are stretched between their 0.5th and 99.5th percentiles first, so flat photos still print with a full range, and midtones are then lightened as prepress does for dot gain (`dotGain`, 0–1, default 0.45: coverage becomes x·(1 − g) + x²·g; 0 prints tones linearly), so a moody photo still shows its faces. A print needs pixel reads: on a canvas that cannot read them, Print Shop fails with a clear message rather than exporting the unprinted image. The result adds `output.print` (`{ look, scale, amount, seed, inks | ink, paper }`, plus `angle` and `dot` for a halftone that is not round at 45°, and `misregister` for a riso with a chosen register).
+
+Paper and screen are optional recipe settings, and a recipe without them prints exactly as before:
+
+| Setting | Values | What it changes |
+| --- | --- | --- |
+| `paper` | a hex colour, default `#f4efe6` | The unprinted colour of every look; inks multiply over it in riso |
+| `angle` | 0–90 degrees, default 45 | The halftone screen's turn: 0 and 90 give a square grid or vertical lines, 15 and 75 the angles printers give other inks |
+| `dot` | *round*, *ellipse*, *line* | The halftone dot shape; every shape keeps the tone |
+| `register` | *natural*, *exact*, *1 px* … *4 px* | Riso's first-ink offset: *natural* is the seeded 1–5 px that grows with the width, *exact* prints in register, and *1–4 px* moves each axis between half of that and all of it in the seeded direction (`misregister` 0–4 in `printPixels`) |
 
 The looks are a public module that works on any RGBA buffer in Node and the browser:
 
@@ -392,10 +401,12 @@ import { printPixels, separateDuotone, blueNoiseMatrix } from '@optimai/creative
 
 printPixels(image.data, width, height, { look: 'riso', inks: 'orange + teal', seed: 7 }, image.data); // in place
 printPixels(image.data, width, height, { look: 'halftone', scale: 4, ink: '#102030' }, image.data);
+printPixels(image.data, width, height, { look: 'halftone', angle: 15, dot: 'line', paper: '#fff8e8' }, image.data);
+printPixels(image.data, width, height, { look: 'riso', misregister: 0 }, image.data);               // in register
 const [pink, blue] = separateDuotone([180, 90, 140], '#ff48b0', '#0078bf');                       // ink coverages, 0–1
 ```
 
-`bayerMatrix(size)` and `blueNoiseMatrix(size)` return the threshold ranks for your own shaders, and `resolvePrint` validates settings on their own. Every look uses integer math, basic arithmetic and `Math.sqrt` only; the blue-noise tile is built once from integer weights, so it does not depend on the last bit of `Math.exp`.
+`bayerMatrix(size)` and `blueNoiseMatrix(size)` return the threshold ranks for your own shaders, and `resolvePrint` validates settings on their own. Every look uses integer math, basic arithmetic and `Math.sqrt` only; the blue-noise tile is built once from integer weights, so it does not depend on the last bit of `Math.exp`, and `printScreen(angle)` gives a turned screen's cosine and sine from a fixed Taylor series rather than `Math.cos`. The graphics card (`gpu-pixels` `print()`) takes the same `angle`, `dot`, `paper` and `misregister`; the classic 45° round screen keeps its exact shader path.
 
 ### Color palettes
 

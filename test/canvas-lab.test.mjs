@@ -480,6 +480,24 @@ test('Print Shop prints a saved recipe on paper and reproduces its grain from th
   assert.ok(h.calls.canvases.every(value => value.width <= 1 && value.height <= 1));
   assert.equal(h.calls.network, 0);
 }, { context: pixelContext }));
+test('Print Shop takes paper, screen angle, dot shape and riso register from a recipe, and leaves earlier recipes as they were', async () => canvasHarness(async h => {
+  const before = canvasLabRecipeSettings('print-shop', { look: 'riso duotone', seed: 3 });
+  for (const key of ['paper', 'angle', 'dot', 'register']) assert.equal(Object.hasOwn(before, key), false, `a recipe without ${key} keeps its old settings`);
+  assert.deepEqual(canvasLabRecipeSettings('print-shop', { paper: '#f4efe6', angle: 45, dot: 'round', register: 'natural' }), canvasLabRecipeSettings('print-shop'), 'defaults written out change nothing');
+  const custom = canvasLabRecipeSettings('print-shop', { look: 'halftone dots', paper: '#FFF', angle: 15, dot: 'line' });
+  assert.deepEqual([custom.paper, custom.angle, custom.dot], ['#ffffff', 15, 'line']);
+  assert.deepEqual(canvasLabRecipeValues('print-shop', custom).values, { look: 'halftone dots', inks: 'pink + blue', color: '#1f2433', ratio: '4:5', scale: 3, amount: 100, seed: 1, paper: '#ffffff', angle: 15, dot: 'line' }, 'a run record maps back to recipe values');
+  for (const values of [{ paper: 'cream' }, { angle: 91 }, { dot: 'square' }, { register: '5 px' }]) assert.throws(() => canvasLabSettings('print', values), Error, JSON.stringify(values));
+  const frame = () => { const data = h.calls.put.find(call => call.image.width === 1200).image.data; h.calls.put = []; h.calls.bitmaps.length = 0; return data; };
+  const dots = await runCanvasLab('print', [image()], custom);
+  assert.deepEqual(dots.print, { look: 'halftone', scale: 3, amount: 100, seed: 1, ink: '#1f2433', paper: '#ffffff', angle: 15, dot: 'line' });
+  assert.ok(frame().some((value, index) => index % 4 === 0 && value === 0xff), 'white paper shows between the lines');
+  const exact = await runCanvasLab('print', [image()], canvasLabRecipeSettings('print-shop', { register: 'exact' }));
+  assert.equal(exact.print.misregister, 0);
+  const drifted = await runCanvasLab('print', [image()], canvasLabRecipeSettings('print-shop', { register: '4 px' }));
+  assert.equal(drifted.print.misregister, 4);
+  assert.equal(h.calls.network, 0);
+}, { context: pixelContext }));
 test('Print Shop hands the frame to a pixel processor and says where it printed', async () => canvasHarness(async h => {
   const calls = [], processor = {
     backend: 'webgpu',

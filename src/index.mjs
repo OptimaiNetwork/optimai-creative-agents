@@ -116,7 +116,7 @@ export function validateRecipeValues(toolId, values) {
     } else {
       boundedString(value, `recipe.values.${key}`, key === 'title' || key === 'text' ? 300 : 2000, errors, true);
       if (field.type === 'select' && !field.options.includes(value)) errors.push(`recipe.values.${key}: choose ${field.options.join(', ')}.`);
-      if (['background', 'color'].includes(key) && (typeof value !== 'string' || !/^#[0-9a-fA-F]{3}(?:[0-9a-fA-F]{3})?$/.test(value))) errors.push(`recipe.values.${key}: use a hex color such as #101312.`);
+      if (['background', 'color', 'paper'].includes(key) && (typeof value !== 'string' || !/^#[0-9a-fA-F]{3}(?:[0-9a-fA-F]{3})?$/.test(value))) errors.push(`recipe.values.${key}: use a hex color such as #101312.`);
     }
   }
   return errors.slice(0, 20);
@@ -200,7 +200,7 @@ export function compileToolPrompt(toolOrManifest, values = {}, brief = '') {
 /** The JSON Schema a recipe value of this field must satisfy (the same bounds `validateRecipeValues` enforces). */
 export const recipeFieldSchema = (field) => field.type === 'number'
   ? { type: 'integer', minimum: field.min, maximum: field.max }
-  : { type: 'string', maxLength: ['title', 'text'].includes(field.id) ? 300 : 2000, ...(field.type === 'select' ? { enum: field.options } : {}), ...(['color', 'background'].includes(field.id) ? { pattern: '^#[0-9a-fA-F]{3}([0-9a-fA-F]{3})?$' } : {}) };
+  : { type: 'string', maxLength: ['title', 'text'].includes(field.id) ? 300 : 2000, ...(field.type === 'select' ? { enum: field.options } : {}), ...(['color', 'background', 'paper'].includes(field.id) ? { pattern: '^#[0-9a-fA-F]{3}([0-9a-fA-F]{3})?$' } : {}) };
 export const TOOL_MANIFEST_SCHEMA = freeze({
   $schema: 'https://json-schema.org/draft/2020-12/schema',
   $id: 'https://optimai.studio/schemas/tool-manifest/1.0',

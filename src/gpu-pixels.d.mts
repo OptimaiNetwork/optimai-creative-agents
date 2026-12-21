@@ -81,7 +81,7 @@ export declare const GPU_PRINT_LOOKS: readonly Exclude<PrintLook, 'floyd-steinbe
 /** The WGSL for `print()`: entry points `histogram`, `cells`, `dither`, `rows`, `cols` and `halftone`. */
 export declare const GPU_PRINT_SHADER: string;
 export type GpuPrintPlan = {
-  /** The shader's 192-byte settings block. */
+  /** The shader's 208-byte settings block. */
   buffer: ArrayBuffer;
   /** Work-buffer size in 32-bit words: a 256-word histogram, then one word per cell or the (width + 1) × (height + 1) summed-area table. */
   words: number;

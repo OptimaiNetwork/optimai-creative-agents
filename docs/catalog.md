@@ -19,7 +19,7 @@ These 10 tools render selected images or text into still-image PNGs in the brows
 | Poster Lab | `poster-lab` | `poster` | Title artboard with an optional background image; PNG |
 | Transition Lab | `transition-lab` | `transition` | A still frame of a wipe, iris, light-key or push between exactly two images at a selected time, plus a strip of the whole move; PNG |
 | Glitch Cut | `glitch-cut` | `glitch` | A seeded glitch (shifted bands and blocks, colour trails or echoes, RGB split and scanlines) on one still image; the same seed redraws it exactly; PNG |
-| Print Shop | `print-shop` | `print` | A riso duotone, halftone dots or a Floyd–Steinberg, Bayer or blue-noise dither of one still image on warm paper; the seed redraws the same grain; PNG |
+| Print Shop | `print-shop` | `print` | A riso duotone, halftone dots or a Floyd–Steinberg, Bayer or blue-noise dither of one still image on paper of your colour; turn the halftone screen, pick round, ellipse or line dots and set the riso register; the seed redraws the same grain; PNG |
 | Palette Pull | `palette-pull` | `palette` | The 3–12 colors a photo is made of, as named OKLCH swatches with background, text and accent roles; a swatch card PNG plus CSS, JSON, `.ase` and `.gpl` exports through the `palette` module |
 | Letter Pose | `letter-pose` | `letter` | Typographic artboard with an optional background image; PNG |
 

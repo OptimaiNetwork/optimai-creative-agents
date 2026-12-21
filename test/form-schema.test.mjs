@@ -23,8 +23,8 @@ function accepts(schema, values) {
 }
 const probes = field => field.type === 'select' ? [...field.options, 'not-an-option']
   : field.type === 'number' ? [field.min, field.max, field.min - 1, field.max + 1, field.min + 0.5]
-    : [field.default, '', 'x'.repeat(2001), ...(['color', 'background'].includes(field.id) ? ['#abc', '#a1b2c3', 'red', '#12345'] : [])];
-const options = (field, like = field) => like !== field ? options(like) : field.type === 'select' ? field.options : field.type === 'number' ? [field.min, field.max] : field.id === 'title' || field.id === 'text' ? ['CHANGED TITLE'] : ['color', 'background'].includes(field.id) ? ['#123456'] : ['changed direction'];
+    : [field.default, '', 'x'.repeat(2001), ...(['color', 'background', 'paper'].includes(field.id) ? ['#abc', '#a1b2c3', 'red', '#12345'] : [])];
+const options = (field, like = field) => like !== field ? options(like) : field.type === 'select' ? field.options : field.type === 'number' ? [field.min, field.max] : field.id === 'title' || field.id === 'text' ? ['CHANGED TITLE'] : ['color', 'background', 'paper'].includes(field.id) ? ['#123456'] : ['changed direction'];
 
 test('every reviewed template has a well-formed 2020-12 form schema with hints for every setting', () => {
   assert.equal(AGENT_FORM_SCHEMA_VERSION, '1.0');
@@ -97,7 +97,8 @@ test('engine, alias and brief roles match what the real engines read', () => {
 
 test('controls, groups and notes follow the setting', () => {
   const hints = id => Object.fromEntries(listFormFields(getAgentFormSchema(id)).map(field => [field.id, [field.control, field.group, field.role]]));
-  assert.deepEqual(hints('print-shop'), { look: ['select', 'look', 'engine'], amount: ['slider', 'look', 'engine'], seed: ['seed', 'look', 'engine'], color: ['color', 'color', 'engine'], inks: ['select', 'color', 'engine'], ratio: ['select', 'layout', 'engine'], scale: ['stepper', 'look', 'engine'] });
+  assert.deepEqual(hints('print-shop'), { look: ['select', 'look', 'engine'], amount: ['slider', 'look', 'engine'], seed: ['seed', 'look', 'engine'], color: ['color', 'color', 'engine'], inks: ['select', 'color', 'engine'], ratio: ['select', 'layout', 'engine'], scale: ['stepper', 'look', 'engine'],
+    paper: ['color', 'color', 'engine'], angle: ['slider', 'look', 'engine'], dot: ['select', 'look', 'engine'], register: ['select', 'look', 'engine'] });
   assert.deepEqual(hints('mockup-maker').width, ['number', 'layout', 'brief']);
   assert.deepEqual(hints('image-grid').columns, ['stepper', 'layout', 'engine']);
   const poster = getAgentFormSchema('poster-lab');

@@ -12,6 +12,13 @@
  * lightened before screening (`dotGain`, a blend of x and x²), so a print reads as
  * bright as its photo. `amount` mixes the print over the original: 0 is the
  * untouched image.
+ *
+ * Halftone screens turn by `angle` (0–90°, default the classic 45°) and print
+ * `dot` shapes: round, ellipse (chains along the screen in the midtones) or line.
+ * The screen's sine and cosine come from a fixed Taylor series in + − × ÷, so a
+ * turned screen is as deterministic as the rest. Riso's first ink is off register
+ * by a seeded 1–5 px that grows with the frame width, or by `misregister` 0–4 px
+ * when it is set (0 prints in perfect register).
  */
 import { mulberry32 } from './glitch.mjs';
 
@@ -27,8 +34,13 @@ export const RISO_INKS = Object.freeze({
 });
 export const PRINT_PAPER = '#f4efe6';
 export const PRINT_INK = '#1f2433';
-export const PRINT_LIMITS = Object.freeze({ scale: 12, seed: 999_999, pixels: 16_000_000 });
+export const PRINT_LIMITS = Object.freeze({ scale: 12, seed: 999_999, pixels: 16_000_000, angle: 90, misregister: 4 });
 export const PRINT_DOT_GAIN = 0.45;
+/** Halftone dot shapes. */
+export const PRINT_DOTS = Object.freeze(['round', 'ellipse', 'line']);
+export const PRINT_ANGLE = 45;
+/** The ellipse dot's short axis over its long one. */
+export const PRINT_ELLIPSE = 0.6;
 
 const HEX = /^#[a-f0-9]{6}$/i;
 const rgb = hex => [1, 3, 5].map(index => parseInt(hex.slice(index, index + 2), 16));
@@ -46,7 +58,11 @@ export function resolvePrint(options = {}) {
   if (!HEX.test(ink) || !HEX.test(paper)) throw new RangeError('Print ink and paper are six-digit hex colors.');
   const inks = typeof pair === 'string' ? Object.hasOwn(RISO_INKS, pair) ? RISO_INKS[pair] : null : pair;
   if (!Array.isArray(inks) || inks.length !== 2 || !inks.every(value => HEX.test(value))) throw new RangeError('Choose a riso ink pair or two six-digit hex inks.');
-  return Object.freeze({ look, scale, amount, seed, dotGain, ink: ink.toLowerCase(), paper: paper.toLowerCase(), inks: Object.freeze(inks.map(value => value.toLowerCase())) });
+  const angle = Number(options.angle ?? PRINT_ANGLE), dot = options.dot ?? 'round', misregister = options.misregister ?? null;
+  if (!Number.isFinite(angle) || angle < 0 || angle > PRINT_LIMITS.angle) throw new RangeError(`A halftone screen angle is between 0 and ${PRINT_LIMITS.angle} degrees.`);
+  if (!PRINT_DOTS.includes(dot)) throw new RangeError('Choose a round, ellipse or line halftone dot.');
+  if (misregister !== null && !(Number.isInteger(misregister) && misregister >= 0 && misregister <= PRINT_LIMITS.misregister)) throw new RangeError(`Riso misregistration is a whole number of pixels from 0 to ${PRINT_LIMITS.misregister}.`);
+  return Object.freeze({ look, scale, amount, seed, dotGain, ink: ink.toLowerCase(), paper: paper.toLowerCase(), inks: Object.freeze(inks.map(value => value.toLowerCase())), angle, dot, misregister });
 }
 
 /** The recursive Bayer threshold matrix of `size` 2, 4, 8 or 16: ranks 0 … size² − 1, row by row. */
@@ -141,14 +157,29 @@ export function printDarkTable(dotGain = PRINT_DOT_GAIN) {
 /**
  * The seeded parts of a print, drawn from one mulberry32 stream in a fixed order: one blue-noise tile
  * placement (`ox`, `oy`, `turn`) for blue-noise, two for riso (first ink, then second), then the riso
- * misregistration `shift` [x, y] in pixels for a frame `width` wide ([0, 0] for other looks).
+ * misregistration `shift` [x, y] in pixels for a frame `width` wide ([0, 0] for other looks). With
+ * `misregister` (0–4) each axis moves between half of it and all of it, in the seeded direction.
  */
-export function planPrintGrain(look, seed, width) {
+export function planPrintGrain(look, seed, width, misregister = null) {
   const random = mulberry32(seed), count = look === 'riso' ? 2 : look === 'blue-noise' ? 1 : 0, grains = [];
   // A seed moves and turns the blue-noise tile, so each seed grains differently.
   for (let i = 0; i < count; i++) grains.push(Object.freeze({ ox: Math.floor(random() * 64), oy: Math.floor(random() * 64), turn: Math.floor(random() * 8) }));
-  const shift = () => (random() < .5 ? -1 : 1) * Math.max(1, Math.round(width * (0.0015 + random() * 0.0025)));
+  const shift = () => { const sign = random() < .5 ? -1 : 1, r = random(); return sign * (misregister === null ? Math.max(1, Math.round(width * (0.0015 + r * 0.0025))) : Math.round(misregister * (0.5 + r / 2))) + 0; };
   return Object.freeze({ grains: Object.freeze(grains), shift: Object.freeze(look === 'riso' ? [shift(), shift()] : [0, 0]) });
+}
+
+/**
+ * The halftone screen's [cos, sin] for `angle` degrees: exact at 0, 45 and 90, otherwise a fixed
+ * 14-term Taylor series in + − × ÷, so every engine gets the same bits.
+ */
+export function printScreen(angle = PRINT_ANGLE) {
+  if (angle === 45) return [Math.SQRT1_2, Math.SQRT1_2];
+  if (angle === 0) return [1, 0];
+  if (angle === 90) return [0, 1];
+  const x = angle * Math.PI / 180, x2 = x * x;
+  let sin = 0, cos = 0, s = x, c = 1;
+  for (let n = 1; n <= 14; n++) { sin += s; cos += c; s = -s * x2 / ((2 * n) * (2 * n + 1)); c = -c * x2 / ((2 * n - 1) * (2 * n)); }
+  return [cos, sin];
 }
 
 /**
@@ -165,7 +196,7 @@ export function printPixels(pixels, width, height, options = {}, out = new Uint8
   for (let index = 0, pixel = 0; pixel < luma.length; pixel++, index += 4) { const value = (54 * pixels[index] + 183 * pixels[index + 1] + 19 * pixels[index + 2] + 128) >> 8; luma[pixel] = value; histogram[value]++; }
   const level = printToneLevels(histogram, luma.length);
   const printed = new Uint8ClampedArray(length), [pr, pg, pb] = rgb(settings.paper), k = settings.dotGain, gain = x => x * (1 - k) + x * x * k, darkness = printDarkTable(k);
-  if (look === 'halftone') halftone(luma, level, width, height, scale * 4, rgb(settings.ink), [pr, pg, pb], gain, printed);
+  if (look === 'halftone') halftone(luma, level, width, height, scale * 4, rgb(settings.ink), [pr, pg, pb], gain, printed, printScreen(settings.angle), settings.dot);
   else {
     // 2. Grid: each scale × scale cell takes its mean color.
     const gw = Math.ceil(width / scale), gh = Math.ceil(height / scale), cells = gw * gh, mean = new Uint8Array(cells * 3), dark = new Uint8Array(cells);
@@ -179,7 +210,7 @@ export function printPixels(pixels, width, height, options = {}, out = new Uint8
       for (let channel = 0; channel < 3; channel++) mean[cell * 3 + channel] = Math.floor((sums[cell * 4 + channel] + half) / count);
       dark[cell] = darkness[(54 * mean[cell * 3] + 183 * mean[cell * 3 + 1] + 19 * mean[cell * 3 + 2] + 128) >> 8];
     }
-    const tile = blueNoise(64), plan = planPrintGrain(look, settings.seed, width), grains = plan.grains.map(({ ox, oy, turn }) =>
+    const tile = blueNoise(64), plan = planPrintGrain(look, settings.seed, width, settings.misregister), grains = plan.grains.map(({ ox, oy, turn }) =>
       (x, y) => { let u = (x + ox) & 63, v = (y + oy) & 63; if (turn & 1) u = 63 - u; if (turn & 2) v = 63 - v; if (turn & 4) [u, v] = [v, u]; return tile[v * 64 + u]; });
     if (look === 'riso') {
       const [inkA, inkB] = settings.inks, a = new Uint8Array(cells), b = new Uint8Array(cells), [grainA, grainB] = grains;
@@ -230,20 +261,22 @@ export function printPixels(pixels, width, height, options = {}, out = new Uint8
   return out;
 }
 
-// Round dots on a 45° screen, sized by each cell's mean darkness; past 50% the paper shows as round holes at the cell corners.
-function halftone(luma, level, width, height, cell, ink, paper, gain, printed) {
-  const sat = new Float64Array((width + 1) * (height + 1)), stride = width + 1, c = Math.SQRT1_2, half = cell / 2;
+// Dots on a turned screen, sized by each cell's mean darkness. Round and ellipse dots grow until, past 50%, the paper shows
+// as holes at the cell corners (an ellipse's long axis runs along the screen, its holes' across); lines widen with the tone.
+function halftone(luma, level, width, height, cell, ink, paper, gain, printed, [co, si], dot) {
+  const sat = new Float64Array((width + 1) * (height + 1)), stride = width + 1, e = PRINT_ELLIPSE, area = dot === 'ellipse' ? Math.PI * e : Math.PI, half = cell / 2;
   for (let y = 0; y < height; y++) for (let x = 0, row = 0; x < width; x++) { row += level[luma[y * width + x]]; sat[(y + 1) * stride + x + 1] = sat[y * stride + x + 1] + row; }
   const box = (x0, y0, x1, y1) => sat[y1 * stride + x1] - sat[y0 * stride + x1] - sat[y1 * stride + x0] + sat[y0 * stride + x0];
   for (let y = 0; y < height; y++) for (let x = 0; x < width; x++) {
-    const px = x + .5, py = y + .5, u = (px * c + py * c) / cell, v = (py * c - px * c) / cell, cu = Math.floor(u) + .5, cv = Math.floor(v) + .5;
-    const cx = (cu * c - cv * c) * cell, cy = (cu * c + cv * c) * cell;
+    const px = x + .5, py = y + .5, u = (px * co + py * si) / cell, v = (py * co - px * si) / cell, cu = Math.floor(u) + .5, cv = Math.floor(v) + .5;
+    const cx = (cu * co - cv * si) * cell, cy = (cu * si + cv * co) * cell;
     const x0 = Math.max(0, Math.min(width - 1, Math.floor(cx - half))), y0 = Math.max(0, Math.min(height - 1, Math.floor(cy - half)));
     const x1 = Math.max(x0 + 1, Math.min(width, Math.ceil(cx + half))), y1 = Math.max(y0 + 1, Math.min(height, Math.ceil(cy + half)));
     const t = gain(1 - box(x0, y0, x1, y1) / ((x1 - x0) * (y1 - y0) * 255)), fu = u - cu, fv = v - cv;
     let cover;
-    if (t <= .5) cover = Math.sqrt(t / Math.PI) * cell - Math.sqrt(fu * fu + fv * fv) * cell + .5;
-    else { const du = .5 - Math.abs(fu), dv = .5 - Math.abs(fv); cover = 1 - (Math.sqrt((1 - t) / Math.PI) * cell - Math.sqrt(du * du + dv * dv) * cell + .5); }
+    if (dot === 'line') cover = (t / 2 - Math.abs(fu)) * cell + .5;
+    else if (t <= .5) { const sv = dot === 'ellipse' ? fv / e : fv; cover = Math.sqrt(t / area) * cell - Math.sqrt(fu * fu + sv * sv) * cell + .5; }
+    else { const du = .5 - Math.abs(fu), dv = .5 - Math.abs(fv), su = dot === 'ellipse' ? du / e : du; cover = 1 - (Math.sqrt((1 - t) / area) * cell - Math.sqrt(su * su + dv * dv) * cell + .5); }
     const k = Math.round(Math.max(0, Math.min(1, cover)) * 256), index = (y * width + x) * 4;
     for (let channel = 0; channel < 3; channel++) printed[index + channel] = paper[channel] + (((ink[channel] - paper[channel]) * k + 128) >> 8);
   }

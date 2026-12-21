@@ -299,7 +299,7 @@ Declared in `src/canvas-lab.d.mts`, implemented in `src/canvas-lab.mjs`.
 import type { ProgressEvent } from './progress.mjs';
 import type { TextPosition, TextScrim, TitlePlacement } from './text-placement.mjs';
 import type { GlitchEffect } from './glitch.mjs';
-import type { PrintLook, RisoInkPair } from './print.mjs';
+import type { PrintDot, PrintLook, RisoInkPair } from './print.mjs';
 import type { GpuPixelProcessor } from './gpu-pixels.mjs';
 import type { Palette, PaletteSort } from './palette.mjs';
 import type { TransitionDirection, TransitionPace, TransitionStyle } from './transition.mjs';
@@ -309,14 +309,17 @@ export type DrawnTransition = { style: TransitionStyle; requested?: TransitionSt
 export type TransitionStrip = { blob: Blob; width: number; height: number; frames: number[] };
 /** What Glitch Cut drew: `pixels` is the full seeded glitch; `bands` the seeded band shifts only, where a canvas cannot read pixels. */
 export type DrawnGlitch = { effect: GlitchEffect; seed: number; amount: number; engine: 'pixels' | 'bands' };
-/** What Print Shop drew: `inks` for a riso duotone, `ink` for the one-color looks. */
-export type DrawnPrint = { look: PrintLook; scale: number; amount: number; seed: number; inks?: [string, string]; ink?: string; paper: string };
+/** What Print Shop drew: `inks` for a riso duotone, `ink` for the one-color looks; `angle`/`dot` for halftone when not 45° and round; `misregister` when a riso register was chosen. */
+export type DrawnPrint = { look: PrintLook; scale: number; amount: number; seed: number; inks?: [string, string]; ink?: string; paper: string; angle?: number; dot?: PrintDot; misregister?: number };
+export type PrintRegister = 'natural' | 'exact' | '1 px' | '2 px' | '3 px' | '4 px';
+/** Riso register names and the misregistration in pixels each prints (`null`: the seeded, width-scaled default). */
+export declare const PRINT_REGISTERS: Readonly<Record<PrintRegister, number | null>>;
 export const CANVAS_LAB_AGENTS: Readonly<Record<string, string>>;
 /** Merge template defaults with explicit recipe values and normalize legacy aliases. */
 export function canvasLabRecipeSettings(templateId: string, values?: Record<string, string | number>): ReturnType<typeof canvasLabSettings>;
 /** Engine settings (a run record's, say) back to v1 recipe `values`, plus engine-only `extra` settings that differ from the template defaults. */
 export function canvasLabRecipeValues(templateId: string, settings?: Record<string, unknown>): { values: Record<string, string | number>; extra: Record<string, string | number> };
-export function canvasLabSettings(operation: string, values?: Record<string, string | number>): { operation: string; title: string; color: string; layout: string; ratio: string; treatment: string; amount: number; mix: number; crop: 'smart' | 'center'; ink: 'readable' | 'image' | 'exact'; position: TextPosition; scrim: 'auto' | 'off'; transition: TransitionStyle; direction: TransitionDirection; pace: TransitionPace; effect: GlitchEffect; seed: number; look: PrintLook; inks: RisoInkPair; scale: number; sort: PaletteSort; count: number; frames: number };
+export function canvasLabSettings(operation: string, values?: Record<string, string | number>): { operation: string; title: string; color: string; layout: string; ratio: string; treatment: string; amount: number; mix: number; crop: 'smart' | 'center'; ink: 'readable' | 'image' | 'exact'; position: TextPosition; scrim: 'auto' | 'off'; transition: TransitionStyle; direction: TransitionDirection; pace: TransitionPace; effect: GlitchEffect; seed: number; look: PrintLook; inks: RisoInkPair; scale: number; sort: PaletteSort; count: number; frames: number; /** Print only, when not the default `#f4efe6`. */ paper?: string; /** Print only, when not 45. */ angle?: number; /** Print only, when not `round`. */ dot?: PrintDot; /** Print only, when not `natural`. */ register?: PrintRegister };
 /** The fourth argument is an AbortSignal or `{ signal, onProgress }`; progress stages are prepare → render → frame (transition strip) → export → ready. */
 export function runCanvasLab(operation: string, files?: File[], values?: Record<string, string | number>, options?: AbortSignal | { signal?: AbortSignal; onProgress?: (event: ProgressEvent) => void; /** A `createGpuPixelProcessor` result: Print Lab's riso, halftone, Bayer and blue-noise looks run on the graphics card. */ pixels?: GpuPixelProcessor | null }): Promise<{blob: Blob; width: number; height: number; filename: string; /** Title color actually drawn (poster and letter). */ ink?: string; /** Title lines as drawn (poster and letter). */ lines?: string[]; /** Where the title block was drawn (poster and letter). */ placement?: TitlePlacement; /** Scrim drawn behind the title, or null (poster and letter). */ scrim?: TextScrim | null; /** Transition drawn (transition only). */ transition?: DrawnTransition; /** Preview strip, or null when `frames` is 0 or pixels cannot be read (transition only). */ strip?: TransitionStrip | null; /** Glitch drawn, with the seed that reproduces it (glitch only). */ glitch?: DrawnGlitch; /** Print drawn, with the seed that reproduces its grain (print only). */ print?: DrawnPrint; /** Where the print ran when a pixel processor was passed: `webgpu`, or `cpu` for error diffusion and after a fallback (print only). */ pixelBackend?: 'webgpu' | 'cpu'; /** Named swatches and roles pulled from the whole photo; pass it to `paletteFiles` for CSS, JSON, ASE and GPL (palette only). */ palette?: Palette}>;
 /** A Transition Lab clip ready for frame-by-frame export. */
@@ -1253,7 +1256,14 @@ export declare const PRINT_STYLES: Readonly<Record<PrintStyle, PrintLook>>;
 export declare const RISO_INKS: Readonly<Record<RisoInkPair, readonly [string, string]>>;
 export declare const PRINT_PAPER: '#f4efe6';
 export declare const PRINT_INK: '#1f2433';
-export declare const PRINT_LIMITS: Readonly<{ scale: 12; seed: 999999; pixels: 16000000 }>;
+export declare const PRINT_LIMITS: Readonly<{ scale: 12; seed: 999999; pixels: 16000000; angle: 90; misregister: 4 }>;
+export type PrintDot = 'round' | 'ellipse' | 'line';
+/** Halftone dot shapes. */
+export declare const PRINT_DOTS: readonly PrintDot[];
+/** The default halftone screen angle in degrees. */
+export declare const PRINT_ANGLE: 45;
+/** The ellipse dot's short axis over its long one. */
+export declare const PRINT_ELLIPSE: 0.6;
 /** Default midtone lightening before screening, as prepress does for dot gain. */
 export declare const PRINT_DOT_GAIN: 0.45;
 export type PrintOptions = {
@@ -1273,8 +1283,14 @@ export type PrintOptions = {
   paper?: string;
   /** Riso ink pair name, or two `#rrggbb` inks. Default `pink + blue`. */
   inks?: RisoInkPair | readonly [string, string];
+  /** Halftone screen angle, 0–90 degrees. Default 45. */
+  angle?: number;
+  /** Halftone dot shape. Default `round`. */
+  dot?: PrintDot;
+  /** Riso misregistration, a whole number of pixels 0–4 (0 is perfect register). Default `null`: a seeded 1–5 px that grows with the frame width. */
+  misregister?: number | null;
 };
-export type PrintSettings = Readonly<{ look: PrintLook; scale: number; amount: number; seed: number; dotGain: number; ink: string; paper: string; inks: readonly [string, string] }>;
+export type PrintSettings = Readonly<{ look: PrintLook; scale: number; amount: number; seed: number; dotGain: number; ink: string; paper: string; inks: readonly [string, string]; angle: number; dot: PrintDot; misregister: number | null }>;
 /** Validate print settings; recipe style names are accepted as aliases. */
 export function resolvePrint(options?: PrintOptions): PrintSettings;
 /** The recursive Bayer matrix (2, 4, 8 or 16 wide): ranks 0 … size² − 1, row by row. */
@@ -1288,7 +1304,9 @@ export function printToneLevels(histogram: ArrayLike<number>, total: number): Ui
 /** Ink darkness 0–255 for each cell luma 0–255, with `dotGain` midtone lightening applied. */
 export function printDarkTable(dotGain?: number): Uint8Array;
 /** The seeded parts of a print, in stream order: blue-noise tile placements (one for blue-noise, two for riso) and the riso misregistration in pixels. */
-export function planPrintGrain(look: PrintLook, seed: number, width: number): Readonly<{ grains: readonly Readonly<{ ox: number; oy: number; turn: number }>[]; shift: readonly [number, number] }>;
+export function planPrintGrain(look: PrintLook, seed: number, width: number, misregister?: number | null): Readonly<{ grains: readonly Readonly<{ ox: number; oy: number; turn: number }>[]; shift: readonly [number, number] }>;
+/** The halftone screen's [cos, sin] for `angle` degrees: exact at 0, 45 and 90, otherwise a fixed Taylor series, so every engine gets the same bits. */
+export function printScreen(angle?: number): [number, number];
 /** Print an RGBA buffer into `out` (which may be the input). Alpha is kept. */
 export function printPixels<T extends Uint8ClampedArray | Uint8Array = Uint8ClampedArray>(pixels: Uint8ClampedArray | Uint8Array, width: number, height: number, options?: PrintOptions, out?: T): T;
 ```
@@ -1793,7 +1811,7 @@ export declare const GPU_PRINT_LOOKS: readonly Exclude<PrintLook, 'floyd-steinbe
 /** The WGSL for `print()`: entry points `histogram`, `cells`, `dither`, `rows`, `cols` and `halftone`. */
 export declare const GPU_PRINT_SHADER: string;
 export type GpuPrintPlan = {
-  /** The shader's 192-byte settings block. */
+  /** The shader's 208-byte settings block. */
   buffer: ArrayBuffer;
   /** Work-buffer size in 32-bit words: a 256-word histogram, then one word per cell or the (width + 1) × (height + 1) summed-area table. */
   words: number;
@@ -3213,7 +3231,7 @@ These 10 tools render selected images or text into still-image PNGs in the brows
 | Poster Lab | `poster-lab` | `poster` | Title artboard with an optional background image; PNG |
 | Transition Lab | `transition-lab` | `transition` | A still frame of a wipe, iris, light-key or push between exactly two images at a selected time, plus a strip of the whole move; PNG |
 | Glitch Cut | `glitch-cut` | `glitch` | A seeded glitch (shifted bands and blocks, colour trails or echoes, RGB split and scanlines) on one still image; the same seed redraws it exactly; PNG |
-| Print Shop | `print-shop` | `print` | A riso duotone, halftone dots or a Floyd–Steinberg, Bayer or blue-noise dither of one still image on warm paper; the seed redraws the same grain; PNG |
+| Print Shop | `print-shop` | `print` | A riso duotone, halftone dots or a Floyd–Steinberg, Bayer or blue-noise dither of one still image on paper of your colour; turn the halftone screen, pick round, ellipse or line dots and set the riso register; the seed redraws the same grain; PNG |
 | Palette Pull | `palette-pull` | `palette` | The 3–12 colors a photo is made of, as named OKLCH swatches with background, text and accent roles; a swatch card PNG plus CSS, JSON, `.ase` and `.gpl` exports through the `palette` module |
 | Letter Pose | `letter-pose` | `letter` | Typographic artboard with an optional background image; PNG |
 
@@ -3684,17 +3702,26 @@ glitchPixels(image.data, width, height, plan, image.data);              // in pl
 
 ##### Print looks
 
-Print Shop prints one still image on warm paper (`#f4efe6`). `look` picks the process:
+Print Shop prints one still image on paper (`paper`, default a warm `#f4efe6`). `look` picks the process:
 
 | `look` | Recipe name | What it draws |
 | --- | --- | --- |
-| `riso` | *riso duotone* | The image separated into two inks (`inks`: *pink + blue*, *orange + teal*, *yellow + purple* or *red + black*), each laid down as blue-noise grain and multiplied on the paper, with the first ink a few pixels off register |
-| `halftone` | *halftone dots* | Round dots on a 45° screen, sized by each cell's mean tone; past 50% the paper shows through as round holes |
+| `riso` | *riso duotone* | The image separated into two inks (`inks`: *pink + blue*, *orange + teal*, *yellow + purple* or *red + black*), each laid down as blue-noise grain and multiplied on the paper, with the first ink a few pixels off register (`register`) |
+| `halftone` | *halftone dots* | Dots on a turned screen (`angle`, default 45°), sized by each cell's mean tone: `round` dots, past 50% round holes; `ellipse` dots that chain along the screen in the midtones; or `line`s that widen with the tone (`dot`) |
 | `floyd-steinberg` | *error diffusion* | Floyd–Steinberg error diffusion, serpentine so the error never streaks one way |
 | `bayer` | *ordered dither* | An 8 × 8 Bayer threshold: the crisp crosshatch of early screens |
 | `blue-noise` | *blue-noise grain* | A 64 × 64 void-and-cluster threshold tile: even grain without a visible pattern |
 
-The one-color looks print in `color` (default `#1f2433`). `scale` (1–12, default 3) is the dither cell in pixels; halftone cells are four times larger. `amount` (0–100, default 100) mixes the print over the original, and 0 is the untouched image. `seed` (0–999999, default 1) moves and turns the blue-noise tile and sets the riso misregistration: the same image and settings give identical bytes on every engine. Tones are stretched between their 0.5th and 99.5th percentiles first, so flat photos still print with a full range, and midtones are then lightened as prepress does for dot gain (`dotGain`, 0–1, default 0.45: coverage becomes x·(1 − g) + x²·g; 0 prints tones linearly), so a moody photo still shows its faces. A print needs pixel reads: on a canvas that cannot read them, Print Shop fails with a clear message rather than exporting the unprinted image. The result adds `output.print` (`{ look, scale, amount, seed, inks | ink, paper }`).
+The one-color looks print in `color` (default `#1f2433`). `scale` (1–12, default 3) is the dither cell in pixels; halftone cells are four times larger. `amount` (0–100, default 100) mixes the print over the original, and 0 is the untouched image. `seed` (0–999999, default 1) moves and turns the blue-noise tile and sets the riso misregistration: the same image and settings give identical bytes on every engine. Tones are stretched between their 0.5th and 99.5th percentiles first, so flat photos still print with a full range, and midtones are then lightened as prepress does for dot gain (`dotGain`, 0–1, default 0.45: coverage becomes x·(1 − g) + x²·g; 0 prints tones linearly), so a moody photo still shows its faces. A print needs pixel reads: on a canvas that cannot read them, Print Shop fails with a clear message rather than exporting the unprinted image. The result adds `output.print` (`{ look, scale, amount, seed, inks | ink, paper }`, plus `angle` and `dot` for a halftone that is not round at 45°, and `misregister` for a riso with a chosen register).
+
+Paper and screen are optional recipe settings, and a recipe without them prints exactly as before:
+
+| Setting | Values | What it changes |
+| --- | --- | --- |
+| `paper` | a hex colour, default `#f4efe6` | The unprinted colour of every look; inks multiply over it in riso |
+| `angle` | 0–90 degrees, default 45 | The halftone screen's turn: 0 and 90 give a square grid or vertical lines, 15 and 75 the angles printers give other inks |
+| `dot` | *round*, *ellipse*, *line* | The halftone dot shape; every shape keeps the tone |
+| `register` | *natural*, *exact*, *1 px* … *4 px* | Riso's first-ink offset: *natural* is the seeded 1–5 px that grows with the width, *exact* prints in register, and *1–4 px* moves each axis between half of that and all of it in the seeded direction (`misregister` 0–4 in `printPixels`) |
 
 The looks are a public module that works on any RGBA buffer in Node and the browser:
 
@@ -3703,10 +3730,12 @@ import { printPixels, separateDuotone, blueNoiseMatrix } from '@optimai/creative
 
 printPixels(image.data, width, height, { look: 'riso', inks: 'orange + teal', seed: 7 }, image.data); // in place
 printPixels(image.data, width, height, { look: 'halftone', scale: 4, ink: '#102030' }, image.data);
+printPixels(image.data, width, height, { look: 'halftone', angle: 15, dot: 'line', paper: '#fff8e8' }, image.data);
+printPixels(image.data, width, height, { look: 'riso', misregister: 0 }, image.data);               // in register
 const [pink, blue] = separateDuotone([180, 90, 140], '#ff48b0', '#0078bf');                       // ink coverages, 0–1
 ```
 
-`bayerMatrix(size)` and `blueNoiseMatrix(size)` return the threshold ranks for your own shaders, and `resolvePrint` validates settings on their own. Every look uses integer math, basic arithmetic and `Math.sqrt` only; the blue-noise tile is built once from integer weights, so it does not depend on the last bit of `Math.exp`.
+`bayerMatrix(size)` and `blueNoiseMatrix(size)` return the threshold ranks for your own shaders, and `resolvePrint` validates settings on their own. Every look uses integer math, basic arithmetic and `Math.sqrt` only; the blue-noise tile is built once from integer weights, so it does not depend on the last bit of `Math.exp`, and `printScreen(angle)` gives a turned screen's cosine and sine from a fixed Taylor series rather than `Math.cos`. The graphics card (`gpu-pixels` `print()`) takes the same `angle`, `dot`, `paper` and `misregister`; the classic 45° round screen keeps its exact shader path.
 
 ##### Color palettes
 
@@ -4449,7 +4478,7 @@ A broader host can add these reviewed runtime adapters:
 | Transitions | `transition` → `composeTransition`, `resolveTransition`, `transitionProgress`, `transitionTimes`, `transitionClipTime`; `canvas-lab` → `createTransitionClip` | Wipe, iris, light-key, push and dissolve frames between two RGBA buffers with eased time and feathered edges; a Transition Lab video clip that holds each shot and draws any frame; Node and browser |
 | Glitch | `glitch` → `glitchPixels`, `planGlitch`, `randomGlitchSeed`, `mulberry32` | Seeded block, colour-trail and echo glitches on an RGBA buffer, identical bytes for the same seed; Node and browser |
 | Color palettes | `palette` → `pullPalette`, `buildPalette`, `paletteFiles`, `paletteCss`, `paletteJson`, `paletteAse`, `paletteGpl`, `readAse`, `colorName` | Named OKLCH swatches with background, text and accent roles from RGBA pixels or any swatch list; CSS custom properties, JSON, Adobe Swatch Exchange and GIMP palette files, and `.ase` import; Node and browser |
-| Print looks | `print` → `printPixels`, `resolvePrint`, `separateDuotone`, `bayerMatrix`, `blueNoiseMatrix` | Riso duotone, halftone dots and Floyd–Steinberg, Bayer and blue-noise dithers on an RGBA buffer, identical bytes for the same settings; Node and browser |
+| Print looks | `print` → `printPixels`, `resolvePrint`, `separateDuotone`, `bayerMatrix`, `blueNoiseMatrix`, `printScreen` | Riso duotone, halftone dots (any screen angle; round, ellipse or line dots) and Floyd–Steinberg, Bayer and blue-noise dithers on an RGBA buffer, on any paper colour with a chosen riso register; identical bytes for the same settings; Node and browser |
 | Typography | `typeset` → `fitTitle`, `breakLines`, `opticalSize`, `canvasMeasure`; `text-placement` → `placeTextBlock`, `chooseTitleInk`, `fitScrim`, `regionInterest` | Balanced or paragraph line breaks and optical tracking and leading for titles, against any measure function; title placement in the calmest region of a focus map and the lightest scrim that keeps an ink readable; Node and browser |
 | Browser vision | `vision-runtime` → `downloadVisionModel`, `runBrowserVision`, `openObjectSelect` | PNG and analysis, or tap-to-select masks; selected-agent setup policy, reviewed local worker and WASM assets |
 | Browser writing | `browser-writing-runtime` → `createBrowserAgentRuntime` | Validated written artifact; selected-agent setup policy, supported WebGPU device and local worker |

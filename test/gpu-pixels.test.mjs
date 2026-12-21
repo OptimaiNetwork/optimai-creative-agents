@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import { GPU_PIXEL_LIMITS, GPU_PIXEL_SHADER, GPU_PRINT_LOOKS, GPU_PRINT_SHADER, createGpuPixelProcessor, gpuPixelDispatch, gpuPixelSettings, gpuPrintPlan } from '../src/gpu-pixels.mjs';
-import { bayerMatrix, blueNoiseMatrix, planPrintGrain, printDarkTable, printPixels, printToneLevels, resolvePrint } from '../src/print.mjs';
+import { bayerMatrix, blueNoiseMatrix, planPrintGrain, PRINT_ELLIPSE, printDarkTable, printPixels, printScreen, printToneLevels, resolvePrint } from '../src/print.mjs';
 import { gradePixels, resolveGrade } from '../src/color-grade.mjs';
 import { applyLut, filmLut } from '../src/lut.mjs';
 
@@ -310,7 +310,7 @@ test('a refused print pass switches to the CPU with exact bytes, unless fallback
 });
 
 test('the print shader keeps the CPU constants (drift guard)', () => {
-  for (const text of ['54u * (word & 255u) + 183u', 'dark * 64u >', 'dark * 4096u >', '* 4096.0 + 0.5', '(c * ink + vec3<u32>(127u)) / 255u', '* i32(p.mix) + 128) >> 8u', '(cu - cv) * c * cell', 'sqrt(t / PI) * cell', 'gain(clamp(1.0 - f32(box)']) assert.ok(GPU_PRINT_SHADER.includes(text), text);
+  for (const text of ['54u * (word & 255u) + 183u', 'dark * 64u >', 'dark * 4096u >', '* 4096.0 + 0.5', '(c * ink + vec3<u32>(127u)) / 255u', '* i32(p.mix) + 128) >> 8u', '(cu - cv) * c * cell', 'sqrt(t / area) * cell', '(cu * co - cv * si) * cell', 'select(PI, PI * e, ellipse)', 'cover = (t / 2.0 - abs(fu)) * cell + 0.5', `let e = ${PRINT_ELLIPSE};`, 'gain(clamp(1.0 - f32(box)']) assert.ok(GPU_PRINT_SHADER.includes(text), text);
   for (const entry of ['histogram', 'cells', 'dither', 'rows', 'cols', 'halftone']) assert.match(GPU_PRINT_SHADER, new RegExp(`fn ${entry}\\(`));
 });
 
@@ -519,4 +519,26 @@ test('the frame shaders read the right texture kind and draw exact, premultiplie
   assert.match(GPU_PRESENT_SHADER, /@vertex fn vertex/); assert.match(GPU_PRESENT_SHADER, /@fragment fn fragment/);
   assert.match(GPU_PRESENT_SHADER, /var<storage, read> pixels/); assert.match(GPU_PRESENT_SHADER, /c\.rgb \* c\.a, c\.a/);
   assert.equal(GPU_PIXEL_LIMITS.side, 8192);
+});
+
+test('the print plan carries the halftone screen and the riso register to the card', () => {
+  const classic = new Float32Array(gpuPrintPlan(resolvePrint({ look: 'halftone' }), 40, 30).buffer);
+  assert.equal(classic.length * 4, 208, 'a 208-byte settings block');
+  assert.deepEqual([...classic.slice(48, 52)], [Math.fround(Math.SQRT1_2), Math.fround(Math.SQRT1_2), 1, 0], 'the default screen takes the shader’s classic 45° path');
+  const turned = new Float32Array(gpuPrintPlan(resolvePrint({ look: 'halftone', angle: 15, dot: 'line' }), 40, 30).buffer), [c, s] = printScreen(15);
+  assert.deepEqual([...turned.slice(48, 52)], [Math.fround(c), Math.fround(s), 0, 2]);
+  assert.equal(new Float32Array(gpuPrintPlan(resolvePrint({ look: 'halftone', dot: 'ellipse' }), 40, 30).buffer)[51], 1);
+  // Settings objects from before angle and dot existed still print the classic screen.
+  const legacy = { ...resolvePrint({ look: 'halftone' }) }; delete legacy.angle; delete legacy.dot; delete legacy.misregister;
+  assert.deepEqual([...new Float32Array(gpuPrintPlan(legacy, 40, 30).buffer).slice(48, 52)], [...classic.slice(48, 52)]);
+  for (const misregister of [0, 3]) assert.deepEqual([...new Int32Array(gpuPrintPlan(resolvePrint({ look: 'riso', seed: 42, misregister }), 100, 40).buffer).slice(32, 34)], [...planPrintGrain('riso', 42, 100, misregister).shift]);
+});
+
+test('without WebGPU print() takes the paper and screen settings too', async () => {
+  const processor = await createGpuPixelProcessor({ gpu: null }), pixels = card(61, 37);
+  for (const options of [{ look: 'halftone', angle: 20, dot: 'ellipse', paper: '#fff2d0' }, { look: 'riso', misregister: 2, scale: 1 }]) {
+    const frame = new Uint8ClampedArray(pixels); await processor.print(frame, 61, 37, options);
+    assert.deepEqual(frame, printPixels(pixels, 61, 37, options), JSON.stringify(options));
+  }
+  await assert.rejects(processor.print(new Uint8ClampedArray(pixels), 61, 37, { angle: 120 }), /screen angle/);
 });

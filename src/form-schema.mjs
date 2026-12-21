@@ -8,7 +8,7 @@ export const FORM_ROLES = Object.freeze(['engine', 'alias', 'brief', 'unused']);
 export const FORM_GROUPS = Object.freeze([['content', 'Content'], ['look', 'Look'], ['color', 'Color'], ['layout', 'Layout'], ['motion', 'Motion']]
   .map(([id, title]) => Object.freeze({ id, title })));
 const GROUP_OF = Object.freeze({
-  color: 'color', background: 'color', inks: 'color', count: 'color', sort: 'color',
+  color: 'color', background: 'color', paper: 'color', inks: 'color', count: 'color', sort: 'color',
   ratio: 'layout', aspect: 'layout', width: 'layout', height: 'layout', fit: 'layout', layout: 'layout', columns: 'layout', gap: 'layout', position: 'layout', format: 'layout', view: 'layout', focalLength: 'layout', fontSize: 'layout', scenes: 'content', branches: 'content',
   camera: 'motion', framing: 'motion', seam: 'motion', pace: 'motion', transition: 'motion', mix: 'motion', rhythm: 'motion', length: 'motion', energy: 'motion', structure: 'motion', depth: 'motion',
 });
@@ -19,7 +19,7 @@ const ENGINE_FIELDS = Object.freeze({
   'canvas:image-grid': ['columns', 'gap', 'background'], 'canvas:type-overlay': ['title', 'fontSize', 'color', 'position'],
   'canvas:mockup': [...LAB, 'layout'], 'canvas:poster': [...LAB, 'title', 'color', 'treatment'], 'canvas:letter': [...LAB, 'title', 'color', 'treatment'],
   'canvas:bento': LAB, 'canvas:glitch': [...LAB, 'effect', 'amount', 'seed'], 'canvas:blend': [...LAB, 'mix'],
-  'canvas:transition': [...LAB, 'transition', 'pace', 'mix'], 'canvas:print': [...LAB, 'look', 'inks', 'color', 'scale', 'amount', 'seed'],
+  'canvas:transition': [...LAB, 'transition', 'pace', 'mix'], 'canvas:print': [...LAB, 'look', 'inks', 'color', 'scale', 'amount', 'seed', 'paper', 'angle', 'dot', 'register'],
   'canvas:palette': [...LAB, 'count', 'sort'],
   'vision:person-cutout': ['background', 'threshold', 'softness', 'edge'],
   '3d:scene': ['demo', 'lighting', 'finish', 'view', 'focalLength', 'exposure', 'color', 'background'],
@@ -39,7 +39,7 @@ const template = idOrTemplate => {
 const control = field => {
   if (field.type === 'select') return 'select';
   if (field.type === 'textarea') return 'textarea';
-  if (field.type === 'text') return ['color', 'background'].includes(field.id) ? 'color' : 'text';
+  if (field.type === 'text') return ['color', 'background', 'paper'].includes(field.id) ? 'color' : 'text';
   if (field.id === 'seed') return 'seed';
   return field.max - field.min <= 12 ? 'stepper' : field.max - field.min > 1000 ? 'number' : 'slider';
 };

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createHash } from 'node:crypto';
-import { bayerMatrix, blueNoiseMatrix, PRINT_DOT_GAIN, PRINT_INK, PRINT_LIMITS, PRINT_LOOKS, PRINT_PAPER, PRINT_STYLES, planPrintGrain, printDarkTable, printPixels, printToneLevels, resolvePrint, RISO_INKS, separateDuotone } from '../src/print.mjs';
+import { bayerMatrix, blueNoiseMatrix, PRINT_DOT_GAIN, PRINT_INK, PRINT_LIMITS, PRINT_LOOKS, PRINT_PAPER, PRINT_STYLES, planPrintGrain, PRINT_ANGLE, PRINT_DOTS, printDarkTable, printScreen, printPixels, printToneLevels, resolvePrint, RISO_INKS, separateDuotone } from '../src/print.mjs';
 
 // Two gradients and a hard vertical edge in blue, so tone, color and edges all reach the print.
 function photo(width, height) {
@@ -17,7 +17,7 @@ const digest = data => createHash('sha256').update(data).digest('hex').slice(0, 
 const hex = (data, index) => '#' + [0, 1, 2].map(channel => data[index + channel].toString(16).padStart(2, '0')).join('');
 
 test('settings validate looks, aliases, ranges and inks', () => {
-  assert.deepEqual(resolvePrint(), { look: 'riso', scale: 3, amount: 100, seed: 1, dotGain: PRINT_DOT_GAIN, ink: PRINT_INK, paper: PRINT_PAPER, inks: RISO_INKS['pink + blue'] });
+  assert.deepEqual(resolvePrint(), { look: 'riso', scale: 3, amount: 100, seed: 1, dotGain: PRINT_DOT_GAIN, ink: PRINT_INK, paper: PRINT_PAPER, inks: RISO_INKS['pink + blue'], angle: 45, dot: 'round', misregister: null });
   for (const [style, look] of Object.entries(PRINT_STYLES)) assert.equal(resolvePrint({ look: style }).look, look);
   assert.deepEqual(new Set(Object.values(PRINT_STYLES)), new Set(PRINT_LOOKS), 'every look has a recipe name');
   assert.deepEqual(resolvePrint({ inks: ['#AABBCC', '#000000'] }).inks, ['#aabbcc', '#000000']);
@@ -132,4 +132,44 @@ test('the shared print tables: tone stretch, darkness and the seeded grain plan'
   assert.ok(riso.shift.every(value => Math.abs(value) >= 1 && Math.abs(value) <= 5)); assert.deepEqual([...blue.shift], [0, 0]);
   assert.deepEqual(planPrintGrain('riso', 9, 1200), riso, 'the same seed, the same plan');
   for (const { ox, oy, turn } of riso.grains) assert.ok(ox < 64 && oy < 64 && turn < 8);
+});
+
+test('paper and screen: angle, dot shape, paper and riso register, with today’s defaults byte for byte', () => {
+  const width = 64, height = 48, source = photo(width, height);
+  // Defaults written out print exactly what the bare settings print (the pinned digests above).
+  for (const look of PRINT_LOOKS) assert.equal(digest(printPixels(source, width, height, { look, seed: 7, scale: 2, angle: PRINT_ANGLE, dot: 'round', misregister: null })), digest(printPixels(source, width, height, { look, seed: 7, scale: 2 })), look);
+  for (const options of [{ angle: -1 }, { angle: 91 }, { angle: NaN }, { dot: 'square' }, { misregister: 5 }, { misregister: -1 }, { misregister: 1.5 }, { misregister: '2' }]) assert.throws(() => resolvePrint(options), RangeError, JSON.stringify(options));
+  assert.deepEqual(PRINT_DOTS, ['round', 'ellipse', 'line']);
+  // The screen's sine and cosine: exact at the ends and 45°, close to Math elsewhere, the same bits every call.
+  assert.deepEqual(printScreen(45), [Math.SQRT1_2, Math.SQRT1_2]); assert.deepEqual(printScreen(0), [1, 0]); assert.deepEqual(printScreen(90), [0, 1]);
+  for (const angle of [7.5, 15, 22, 30, 60, 75, 89]) { const [c, s] = printScreen(angle); assert.ok(Math.abs(c - Math.cos(angle * Math.PI / 180)) < 1e-15 && Math.abs(s - Math.sin(angle * Math.PI / 180)) < 1e-15, `${angle}°`); }
+  // Every angle and dot keeps the tone (the same check the dithers pass) and draws something new.
+  const flatTone = value => { const data = flat(width, height, value); for (let y = 0; y < height; y++) for (let x = 0; x < 2; x++) { data.fill(0, (y * width + x) * 4, (y * width + x) * 4 + 3); data.fill(255, (y * width + width - 2 + x) * 4, (y * width + width - 2 + x) * 4 + 3); } return data; };
+  const seen = new Set();
+  for (const dot of PRINT_DOTS) for (const angle of [0, 15, 45, 75]) {
+    seen.add(digest(printPixels(source, width, height, { look: 'halftone', scale: 2, angle, dot })));
+    for (const value of [64, 128, 192]) {
+      const out = printPixels(flatTone(value), width, height, { look: 'halftone', scale: 2, ink: '#000000', paper: '#ffffff', dotGain: 0, angle, dot });
+      let ink = 0, count = 0; for (let y = 8; y < 40; y++) for (let x = 8; x < 56; x++) { ink += 1 - out[(y * width + x) * 4] / 255; count++; }
+      assert.ok(Math.abs(ink / count - (1 - value / 255)) < .08, `${dot} at ${angle}°, level ${value}: ${(ink / count).toFixed(3)}`);
+    }
+  }
+  assert.equal(seen.size, 12, 'every dot and angle draws its own screen');
+  // A 0° line screen prints vertical lines: every row of a flat grey is the same.
+  const lines = printPixels(flatTone(128), width, height, { look: 'halftone', scale: 2, angle: 0, dot: 'line' });
+  for (let y = 1; y < height; y++) assert.deepEqual(lines.subarray(y * width * 4 + 16, y * width * 4 + 192), lines.subarray(16, 192));
+  // Paper: the unprinted colour of every look.
+  for (const look of PRINT_LOOKS) { const out = printPixels(flat(width, height, 255), width, height, { look, paper: '#fff2d0' }); assert.equal(hex(out, 0), '#fff2d0', look); }
+  // Register: 0 prints in register, 1–4 move the first ink by up to that much in the seeded direction; the grain stays.
+  assert.deepEqual([...planPrintGrain('riso', 9, 1200, 0).shift], [0, 0]);
+  for (const misregister of [1, 2, 3, 4]) for (const seed of [1, 9, 77]) {
+    const { shift, grains } = planPrintGrain('riso', seed, 1200, misregister);
+    assert.ok(shift.every(value => Math.abs(value) >= Math.ceil(misregister / 2) && Math.abs(value) <= misregister), `${misregister}: ${shift}`);
+    assert.deepEqual(grains, planPrintGrain('riso', seed, 1200).grains, 'the register never moves the grain');
+    assert.deepEqual(shift.map(Math.sign), planPrintGrain('riso', seed, 1200).shift.map(Math.sign), 'the same seeded direction');
+  }
+  assert.deepEqual([...planPrintGrain('bayer', 9, 1200, 4).shift], [0, 0], 'only riso is off register');
+  const exact = printPixels(source, width, height, { look: 'riso', scale: 1, misregister: 0 }), loose = printPixels(source, width, height, { look: 'riso', scale: 1, misregister: 4 });
+  assert.notEqual(digest(exact), digest(loose));
+  assert.notEqual(digest(exact), digest(printPixels(source, width, height, { look: 'riso', scale: 1 })));
 });

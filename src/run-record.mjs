@@ -301,7 +301,7 @@ export function loadRunHistory(history, storage, key, { attachment } = {}) {
  */
 export const REMIX_LINK_VERSION = 1;
 export const REMIX_LINK_LIMITS = Object.freeze({ chars: 2048, json: 8192 });
-const HEX_KEYS = ['background', 'color'];
+const HEX_KEYS = ['background', 'color', 'paper'];
 const LINK = /^r(\d{1,3})([zj])\.([A-Za-z0-9_-]+)$/;
 const HASH = /^[a-f0-9]{16}$/;
 // Settings a person writes (title, subject, material…); hex colours and choices are not free text.
