@@ -13,7 +13,8 @@ import { contrastRatio, mixColors, pickLegibleColor, toOklch } from '@optimai/cr
 import { getToolOutputSize, runLocalTool, validateLocalImageFile } from '@optimai/creative-agents/browser-runtime';
 import { describeProgress, progressSteps, type ProgressEvent } from '@optimai/creative-agents/progress';
 import { createRunHistory, createRunRecord, decodeRecipeLink, digestInputs, MEDIA_DIGEST_WINDOW, type SavedRunHistory, encodeRecipeLink, verifyRunRecord, type RecipeLink, type RunRecord } from '@optimai/creative-agents/run-record';
-import { mcpRecipeManifest, mcpToolDefinitions, type McpToolDefinition } from '@optimai/creative-agents/mcp-tools';
+import type { BatchRecipeInput } from '@optimai/creative-agents/batch';
+import { mcpRecipeManifest, mcpToolDefinitions, prepareMcpResult, type McpPreparedResult, type McpToolDefinition } from '@optimai/creative-agents/mcp-tools';
 import { createFlashLimiter, prefersReducedMotion } from '@optimai/creative-agents/accessibility';
 import { createAnalyserPump, createBeatTracker, estimateTempo } from '@optimai/creative-agents/beat-tracker';
 import type { Scene3DController } from '@optimai/creative-agents/scene-3d-runtime';
@@ -67,6 +68,8 @@ export const controls: FormControl[] = listFormFields(schema).map(field => field
 export const strict: Record<string, unknown> = plainFormSchema(schema).properties;
 export const tools: McpToolDefinition[] = mcpToolDefinitions({ ids: ['poster-lab'], run: false });
 export const exported: AgentManifest = mcpRecipeManifest('poster-lab', { ratio: '1:1' });
+export const prepared: Promise<McpPreparedResult> = prepareMcpResult('print-shop', { angle: 30 }, '', { remixUrl: null });
+export const planned: Promise<BatchRecipeInput | undefined> = prepared.then(result => result.batch);
 // @ts-expect-error tools are read-only by contract
 tools[0].annotations.readOnlyHint = false;
 

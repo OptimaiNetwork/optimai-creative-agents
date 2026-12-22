@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { getAgentTemplate } from '../src/index.mjs';
+import { decodeRecipeLink } from '../src/run-record.mjs';
 import { STARTER_KITS, STARTER_KIT_LIMITS, STARTER_KIT_PLACEHOLDERS, fillStarterFile, getStarterKit, listStarterKits, planStarterKit, starterKitCommand, starterKitImportMap, starterKitName, starterKitVariables } from '../src/starter-kits.mjs';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
@@ -176,6 +177,9 @@ test('the MCP kit runs as a real stdio server against the linked SDK', async () 
     assert.equal(recipe.values.title, 'Jazz night');
     assert.equal(recipe.values.treatment, getAgentTemplate('poster-lab').fields.find(field => field.id === 'treatment').default);
     assert.match(recipe.prompt, /jazz/i);
+    assert.deepEqual(recipe.remix.leftOut, ['title']);
+    assert.deepEqual((await decodeRecipeLink(recipe.remix.url)).values, { color: '#ff9b71' }, 'The link opens the chosen settings.');
+    assert.equal(recipe.batch.settings.title, 'Jazz night');
     assert.equal(byId[5].result.isError, true, 'Invalid settings come back as a tool error the assistant can fix.');
     assert.match(byId[6].error.message, /Unknown tool/);
     assert.match(byId[7].error.message, /values and brief only/);

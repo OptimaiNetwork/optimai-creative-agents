@@ -49,13 +49,29 @@ In a connected client, the equivalent tool-call parameters are:
 }
 ```
 
-Preparation returns validated settings, a prompt, a Studio destination and the source template's `workspace` descriptor in `structuredContent`, plus the same JSON as text for older clients. Two more content blocks follow: a `resource_link` to the agent's artwork and an embedded `resource` holding a recipe file (`<id>.agent.json`, manifest v1.0) with the call's settings and brief, which a creator can save and import into any host that reads recipes, including Studio's **Saved** library. It does not read media, generate a storybook, modify an image or publish a project. The returned `runtime` and `localOperation` remain legacy catalog metadata; use a supported workspace adapter as described in [host integration](./host-integration.md).
+Preparation returns validated settings, a prompt, a Studio destination and the source template's `workspace` descriptor in `structuredContent`, plus the same JSON as text for older clients. It also holds the [remix link and batch plan](#hand-the-creator-a-link). Two more content blocks follow: a `resource_link` to the agent's artwork and an embedded `resource` holding a recipe file (`<id>.agent.json`, manifest v1.0) with the call's settings and brief, which a creator can save and import into any host that reads recipes, including Studio's **Saved** library. It does not read media, generate a storybook, modify an image or publish a project. The returned `runtime` and `localOperation` remain legacy catalog metadata; use a supported workspace adapter as described in [host integration](./host-integration.md).
+
+## Hand the creator a link
+
+A prepared call returns two ways to act on the recipe:
+
+```json
+{
+  "remix": { "token": "r1j.…", "url": "https://optimai.studio/agents?recipe=r1j.…", "leftOut": ["title"] },
+  "batch": { "templateId": "poster-lab", "kind": "canvas-lab", "operation": "poster", "settings": { "ratio": "9:16" }, "maxFiles": 100 }
+}
+```
+
+- **`remix`** is a [remix link](./host-integration.md#remix-links) with the settings the call chose; the rest open at their defaults. Give `url` to the creator, who opens it and adds their own picture. Written settings such as a title stay out of the link and are named in `leftOut`, so say which words to type again. The adapter only builds the text of the link; it never opens it.
+- **`batch`** (shortened here) appears only for agents made from one picture. A browser host passes it to `runRecipeBatch(batch, files)` to apply the recipe to up to `maxFiles` pictures. The adapter reads no pictures itself.
+
+A written result from `execution: "run"` has neither.
 
 ## What a client sees
 
 Every tool in `tools/list` carries:
 
-- **`outputSchema`**: the JSON Schema of `structuredContent` for a successful call, with an `object` root as the specification requires. It pins `templateId`, `workspace` and the other descriptors to constants and lists every setting with the same bounds as the input. Writing tools accept either a prepared recipe or, after `execution: "run"`, a written result (`anyOf`). Error results (`isError: true`) carry text only.
+- **`outputSchema`**: the JSON Schema of `structuredContent` for a successful call, with an `object` root as the specification requires. It pins `templateId`, `workspace` and the other descriptors to constants, lists every setting with the same bounds as the input, and describes `remix` and, on tools made from one picture, `batch`. Writing tools accept either a prepared recipe or, after `execution: "run"`, a written result (`anyOf`). Error results (`isError: true`) carry text only.
 - **`icons`**: one small SVG drawn by the SDK (the agent's accent colour behind a glyph for its workspace kind), sent as a base64 `data:` URI with `sizes: ["any"]`. It has no scripts, links or external references, so a client never fetches anything to show it.
 - **A stable order.** Tools are sorted by name in code point order, so a listing diffs cleanly between releases and a client's cache keys stay put.
 
@@ -66,14 +82,15 @@ The adapter also announces the `resources` capability. `resources/list` returns 
 `@optimai/creative-agents/mcp-tools` is the pure contract behind the adapter, so your own server lists exactly what this one does:
 
 ```js
-import { mcpToolDefinitions, prepareMcpRecipe, mcpRecipeExports } from '@optimai/creative-agents/mcp-tools';
+import { mcpToolDefinitions, prepareMcpResult, mcpRecipeExports } from '@optimai/creative-agents/mcp-tools';
 
 const tools = mcpToolDefinitions({ ids: ['poster-lab', 'story-seed'], prefix: '', separator: '_', run: false });
 // → [{ name: 'poster_lab', title, description, icons, inputSchema, outputSchema, annotations }, …] sorted by name
-const recipe = prepareMcpRecipe('poster-lab', { title: 'Jazz night' }, 'A late-night jazz poster.');
+const result = await prepareMcpResult('poster-lab', { ratio: '9:16' }, 'A late-night jazz poster.', { remixUrl: 'https://example.com/make' });
+// → the recipe, plus remix.url (https://example.com/make?recipe=…) and batch
 ```
 
-Validate settings with `validateRecipeValues` before `prepareMcpRecipe`. `run: false` offers writing agents as recipe-only tools (no `execution` or `model` input and a recipe-only `outputSchema`); `icons: false` leaves icons out. `mcpRecipeExports` returns the artwork link and recipe file blocks, `mcpRecipeManifest` the recipe file alone, and `mcpArtworkResources`/`mcpArtworkId` the resource list and an exact URI check. The module uses no Node APIs, so a browser host can render the same definitions. The [`mcp-creative-server` starter kit](./quickstart.md#start-an-app-from-a-starter-kit) is built on it.
+Validate settings with `validateRecipeValues` first. `remixUrl` is your page that reads `?recipe=` with `decodeRecipeLink` (default: Studio; `null` returns the token alone), and `includeText: true` carries written settings too. `prepareMcpRecipe` still returns the recipe alone and synchronously; `mcpRemixLink` and `mcpBatchPlan` make each part. `run: false` offers writing agents as recipe-only tools (no `execution` or `model` input and a recipe-only `outputSchema`); `icons: false` leaves icons out. `mcpRecipeExports` returns the artwork link and recipe file blocks, `mcpRecipeManifest` the recipe file alone, and `mcpArtworkResources`/`mcpArtworkId` the resource list and an exact URI check. The module uses no Node APIs, so a browser host can render the same definitions. The [`mcp-creative-server` starter kit](./quickstart.md#start-an-app-from-a-starter-kit) is built on it.
 
 ## Run local writing explicitly
 

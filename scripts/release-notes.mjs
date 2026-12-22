@@ -212,7 +212,7 @@ export function buildLlmsFullTxt({ pkg, declarations, docs, skill, contract = AG
     if (source.includes('```')) fail(`${target.types} cannot be inlined: it contains a code fence.`);
     return [`### \`${name}\``, '', `Declared in \`${target.types.slice(2)}\`, implemented in \`${target.import.slice(2)}\`.`, '', '```ts', source, '```', ''];
   });
-  const guides = Object.entries(docs).flatMap(([path, text]) => [`<!-- ${path} -->`, '', embedGuide(path === 'docs/release-and-feature.md' ? stripReleaseSummaries(text) : text, path), '']);
+  const guides = Object.entries(docs).flatMap(([path, text]) => [`<!-- ${path} -->`, '', embedGuide(guideForFull(path, text), path), '']);
   const recipe = skill ? ['## Building a recipe', '', `<!-- ${LLMS_SKILL} -->`, '', embedGuide(skill.replace(/^---\n[\s\S]*?\n---\n/, ''), LLMS_SKILL), ''] : [];
   return [
     `# OptimAI Creative Agents: full reference`, '',
@@ -223,6 +223,12 @@ export function buildLlmsFullTxt({ pkg, declarations, docs, skill, contract = AG
     '## Declarations', '', ...modules,
     '## Guides', '', ...guides,
   ].join('\n');
+}
+/** A guide as llms-full.txt inlines it: without release summaries, and without the index table whose guides all follow it. */
+function guideForFull(path, text) {
+  if (path === 'docs/release-and-feature.md') return stripReleaseSummaries(text);
+  if (path === 'docs/README.md') return text.replace(/^## Choose a starting point[ \t]*\n[\s\S]*?(?=^## |(?![\s\S]))/m, '');
+  return text;
 }
 const llmsBuilders = { 'llms.txt': buildLlmsTxt, 'llms-full.txt': buildLlmsFullTxt };
 

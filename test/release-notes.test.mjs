@@ -137,5 +137,6 @@ test('llms-full.txt swaps release summaries for one changelog link and keeps the
   const full = await read('llms-full.txt'), shipped = await read('docs/release-and-feature.md');
   assert.ok(shipped.includes('## SDK 0.6.0') && !full.includes('#### SDK 0.6.0') && !full.includes('#### SDK 0.5.0'));
   assert.equal(full.match(/^#### Release summaries$/gm)?.length, 1);
+  assert.ok((await read('docs/README.md')).includes('\n## Choose a starting point\n') && !full.includes('Choose a starting point') && full.includes('#### What runs today'), 'The index table of guides that follow anyway is left out.');
   assert.ok(full.includes('#### Cut a release') && full.includes('#### SDK 0.3.0 and Studio promotion'), 'Guidance sections stay inlined.');
 });

@@ -101,6 +101,14 @@ This prints the text a host would receive. It calls no model and makes no image 
 
 Tell the creator the file path, the template and its capability kind, which settings you changed from the defaults, and that validation passed. They can import `agent.json` into a host's saved recipes or share the file.
 
+Also give them a link that opens the recipe, ready for their own picture:
+
+```sh
+node --input-type=module -e 'import { readFile } from "node:fs/promises"; import { mcpBatchPlan, mcpRemixLink } from "./src/mcp-tools.mjs"; const { recipe } = JSON.parse(await readFile("agents/sunrise-poster/agent.json", "utf8")); console.log(JSON.stringify({ remix: await mcpRemixLink(recipe.templateId, recipe.values), batch: mcpBatchPlan(recipe.templateId, recipe.values) }, null, 2));'
+```
+
+Share `remix.url`. Written settings (a title, a subject) and the brief are not in the link: name what `leftOut` lists so the creator can type it again. `batch` is a plan for many pictures at once (`runRecipeBatch(batch, files)` in a browser app), or `null` when the template is not made from one picture. If you are connected to the SDK's MCP adapter instead, each prepared call already returns `remix` and `batch`.
+
 ## Working in code instead of files
 
 ```js

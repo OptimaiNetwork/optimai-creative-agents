@@ -4,7 +4,7 @@
 // No AI billing, media reads, arbitrary networking or Studio account actions.
 import { readFileSync } from 'node:fs';
 import { AGENT_CATALOG, validateRecipeValues } from './index.mjs';
-import { MCP_PROTOCOL_VERSION as PROTOCOL, mcpArtworkId, mcpArtworkResources, mcpRecipeExports, mcpToolDefinitions, mcpToolName, prepareMcpRecipe } from './mcp-tools.mjs';
+import { MCP_PROTOCOL_VERSION as PROTOCOL, mcpArtworkId, mcpArtworkResources, mcpRecipeExports, mcpToolDefinitions, mcpToolName, prepareMcpResult } from './mcp-tools.mjs';
 // One version source: the package manifest that ships beside this adapter.
 const VERSION = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version;
 const MAX_MESSAGE_BYTES = 65536;
@@ -30,7 +30,7 @@ async function handle(message) {
     if (lifecycle !== 'new') { error(id, -32600, 'Server has already initialized.'); return; }
     if (typeof params.protocolVersion !== 'string' || !object(params.capabilities) || !object(params.clientInfo) || typeof params.clientInfo.name !== 'string' || typeof params.clientInfo.version !== 'string') { error(id, -32602, 'Provide protocolVersion, capabilities and clientInfo.'); return; }
     lifecycle = 'initializing';
-    response(id, { protocolVersion: PROTOCOL, capabilities: { tools: { listChanged: false }, resources: { listChanged: false } }, serverInfo: { name: 'optimai-creative-agents', version: VERSION }, instructions: 'Creative agents prepare bounded recipes. Five writing agents can execute an explicitly selected installed Ollama model. Media generation and spending remain in the authorized host workflow.' });
+    response(id, { protocolVersion: PROTOCOL, capabilities: { tools: { listChanged: false }, resources: { listChanged: false } }, serverInfo: { name: 'optimai-creative-agents', version: VERSION }, instructions: 'Creative agents prepare bounded recipes. Give the creator remix.url: it opens the recipe with these settings, and they add their own picture. Five writing agents can execute an explicitly selected installed Ollama model. Media generation and spending remain in the authorized host workflow.' });
     return;
   }
   if (lifecycle !== 'ready') { error(id, -32600, 'Initialize and send notifications/initialized before using tools.'); return; }
@@ -61,7 +61,6 @@ async function handle(message) {
       const errors = validateRecipeValues(tool.id, values);
       if (errors.length) throw new Error(errors.join('\n'));
       const brief = Object.hasOwn(args, 'brief') ? args.brief : '';
-      const structuredContent = prepareMcpRecipe(tool, values, brief);
       if (Object.hasOwn(args, 'execution') && !['prepare', 'run'].includes(args.execution)) throw new Error('execution: choose prepare or run.');
       if (Object.hasOwn(args, 'model') && (typeof args.model !== 'string' || !args.model.trim() || args.model.length > 160)) throw new Error('model: use an installed local model name of 1 to 160 characters.');
       if (args.execution === 'run') {
@@ -76,6 +75,7 @@ async function handle(message) {
         } finally { activeRuns.delete(id); }
         return;
       }
+      const structuredContent = await prepareMcpResult(tool, values, brief);
       response(id, { content: [{ type: 'text', text: JSON.stringify(structuredContent) }, ...mcpRecipeExports(tool, values, brief)], structuredContent, isError: false });
     } catch (problem) { response(id, { content: [{ type: 'text', text: problem.message }], isError: true }); }
     return;

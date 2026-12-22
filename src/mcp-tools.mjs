@@ -1,11 +1,16 @@
 // Pure MCP tool contract for the catalog: definitions with input and output schemas, small
-// self-contained icons, a stable order, prepared recipes and the recipe file a client can save.
-// No Node or browser APIs beyond btoa, so the stdio adapter, starter kits and hosts share it.
+// self-contained icons, a stable order, prepared recipes, the remix link and batch plan that go with
+// them, and the recipe file a client can save. Only APIs that Node and browsers share, so the stdio
+// adapter, starter kits and hosts use the same module. Nothing here opens a link or runs an engine.
 import { AGENT_CATALOG, MAX_PROMPT_LENGTH, compileAgentPrompt, createAgentManifest, getAgentTemplate, validateAgentManifest } from './index.mjs';
 import { getAgentFormSchema, plainFormSchema } from './form-schema.mjs';
+import { BATCH_LIMITS, batchOperation, batchRecipe } from './batch.mjs';
+import { decodeRecipeLink, encodeRecipeLink, REMIX_LINK_LIMITS, REMIX_LINK_VERSION } from './run-record.mjs';
 
 export const MCP_PROTOCOL_VERSION = '2025-11-25';
 export const MCP_RESOURCE_SCHEME = 'optimai-agents';
+/** Where remix links open unless a server names its own page. */
+export const MCP_REMIX_URL = 'https://optimai.studio/agents';
 const freeze = (value) => { if (value && typeof value === 'object' && !Object.isFrozen(value)) { Object.freeze(value); Object.values(value).forEach(freeze); } return value; };
 // One original 24px line glyph per workspace kind, drawn over the agent's accent colour.
 const GLYPHS = freeze({
@@ -39,14 +44,25 @@ export function mcpToolIcons(toolOrId) { return [{ src: `data:image/svg+xml;base
 function settings(tool) {
   return Object.fromEntries(Object.entries(plainFormSchema(getAgentFormSchema(tool)).properties).map(([id, { title, description, ...property }]) => [id, { ...property, description: description ? `${title}. ${description}` : title }]));
 }
+const REMIX = freeze({ type: 'object', additionalProperties: false, required: ['token', 'leftOut'], description: 'A link that opens this recipe. Give url to the creator.', properties: {
+  token: { type: 'string', maxLength: REMIX_LINK_LIMITS.chars, pattern: `^r${REMIX_LINK_VERSION}[zj]\\.[A-Za-z0-9_-]+$` },
+  url: { type: 'string' },
+  leftOut: { type: 'array', items: { type: 'string' }, description: 'Written settings the link leaves out; tell the creator to type them again.' } } });
+// Only a template made from one picture has a batch plan, so its presence in the listing says which tools do.
+function batchSchema(tool) {
+  const found = batchOperation(tool.id);
+  return found && { type: 'object', additionalProperties: false, required: ['templateId', 'kind', 'operation', 'settings', 'maxFiles'], description: 'Pass to runRecipeBatch in a browser to apply this recipe to many pictures.', properties: {
+    templateId: { type: 'string', const: tool.id }, kind: { type: 'string', const: found.kind }, operation: { type: 'string', const: found.operation }, settings: { type: 'object' }, maxFiles: { type: 'integer', const: BATCH_LIMITS.files } } };
+}
 function recipeSchema(tool) {
-  const values = settings(tool);
+  const values = settings(tool), batch = batchSchema(tool);
   return { type: 'object', additionalProperties: false,
     required: ['templateId', 'runtime', 'workspace', 'studioMode', ...(tool.localOperation ? ['localOperation'] : []), 'values', 'prompt'],
     properties: { templateId: { type: 'string', const: tool.id }, runtime: { type: 'string', const: tool.runtime }, workspace: { type: 'object', const: tool.workspace }, studioMode: { type: 'string', const: tool.studioMode },
       ...(tool.localOperation ? { localOperation: { type: 'string', const: tool.localOperation } } : {}),
       values: { type: 'object', additionalProperties: false, required: Object.keys(values), properties: values },
-      prompt: { type: 'string', maxLength: MAX_PROMPT_LENGTH } } };
+      prompt: { type: 'string', maxLength: MAX_PROMPT_LENGTH },
+      remix: REMIX, ...(batch ? { batch } : {}) } };
 }
 const WRITTEN = freeze({ type: 'object', additionalProperties: false, required: ['title', 'summary', 'sections', 'studioPrompt', 'model', 'provider', 'templateId', 'attempts'], properties: {
   title: { type: 'string' }, summary: { type: 'string' }, studioPrompt: { type: 'string' }, model: { type: 'string' }, provider: { type: 'string', enum: ['ollama', 'webllm'] }, templateId: { type: 'string' }, attempts: { type: 'integer', minimum: 1, maximum: 2 },
@@ -86,6 +102,38 @@ export function prepareMcpRecipe(toolOrId, values = {}, brief = '') {
   const tool = known(toolOrId);
   return { templateId: tool.id, runtime: tool.runtime, workspace: tool.workspace, studioMode: tool.studioMode, ...(tool.localOperation ? { localOperation: tool.localOperation } : {}),
     values: Object.fromEntries(tool.fields.map((field) => [field.id, Object.hasOwn(values, field.id) ? values[field.id] : field.default])), prompt: compileAgentPrompt(tool, values, brief) };
+}
+function remixPage(remixUrl) {
+  let url;
+  try { url = new URL(remixUrl); } catch { throw new TypeError('remixUrl must be a full web address, or null for the token alone.'); }
+  if ((url.protocol !== 'https:' && !(url.protocol === 'http:' && ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname))) || url.username || url.password) throw new TypeError('remixUrl must use https (or http on this computer) and hold no credentials.');
+  return url;
+}
+/**
+ * `{ token, url?, leftOut }`: a remix link holding only the settings the call chose; the rest open at their defaults.
+ * Written settings (a title, a subject) stay out and are named in `leftOut` unless `includeText` is true. Words too
+ * long for a link are left out as well, so a long title never fails the call.
+ */
+export async function mcpRemixLink(toolOrId, values = {}, { remixUrl = MCP_REMIX_URL, includeText = false } = {}) {
+  const tool = known(toolOrId), page = remixUrl === null ? null : remixPage(remixUrl);
+  const recipe = { templateId: tool.id, values };
+  const token = await encodeRecipeLink(recipe, { includeText }).catch(error => {
+    if (includeText && error instanceof RangeError) return encodeRecipeLink(recipe);
+    throw error;
+  });
+  const carried = (await decodeRecipeLink(token)).values;
+  page?.searchParams.set('recipe', token);
+  return { token, ...(page ? { url: page.href } : {}), leftOut: Object.keys(values).filter(key => values[key] !== undefined && !Object.hasOwn(carried, key)) };
+}
+/** The plan `runRecipeBatch` takes to apply a call's settings to many pictures, or null when the agent isn't made from one picture. */
+export function mcpBatchPlan(toolOrId, values = {}) {
+  const tool = known(toolOrId);
+  return batchOperation(tool.id) ? { ...batchRecipe({ templateId: tool.id, values }), maxFiles: BATCH_LIMITS.files } : null;
+}
+/** Everything a successful call returns as `structuredContent`: the prepared recipe, its remix link and, where the agent takes one picture, a batch plan. */
+export async function prepareMcpResult(toolOrId, values = {}, brief = '', options = {}) {
+  const recipe = prepareMcpRecipe(toolOrId, values, brief), batch = mcpBatchPlan(toolOrId, values);
+  return { ...recipe, remix: await mcpRemixLink(toolOrId, values, options), ...(batch ? { batch } : {}) };
 }
 /** URI of an agent's catalog artwork, readable through the adapter's `resources/read`. */
 export function mcpArtworkUri(toolOrId) { return `${MCP_RESOURCE_SCHEME}://artwork/${known(toolOrId).id}.svg`; }

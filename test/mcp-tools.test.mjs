@@ -4,7 +4,9 @@ import { spawnSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { AGENT_CATALOG, validateAgentManifest } from '../src/index.mjs';
-import { MCP_PROTOCOL_VERSION, mcpArtworkId, mcpArtworkResources, mcpArtworkUri, mcpOutputSchema, mcpRecipeExports, mcpRecipeManifest, mcpToolDefinition, mcpToolDefinitions, mcpToolIconSvg, mcpToolIcons, mcpToolName, prepareMcpRecipe } from '../src/mcp-tools.mjs';
+import { batchOperation, batchRecipe, runRecipeBatch } from '../src/batch.mjs';
+import { decodeRecipeLink } from '../src/run-record.mjs';
+import { MCP_PROTOCOL_VERSION, MCP_REMIX_URL, mcpArtworkId, mcpArtworkResources, mcpArtworkUri, mcpBatchPlan, mcpOutputSchema, mcpRecipeExports, mcpRecipeManifest, mcpRemixLink, mcpToolDefinition, mcpToolDefinitions, mcpToolIconSvg, mcpToolIcons, mcpToolName, prepareMcpRecipe, prepareMcpResult } from '../src/mcp-tools.mjs';
 
 // The JSON Schema keywords these definitions use; anything else fails loudly so the checker cannot pass by ignoring it.
 const KEYWORDS = new Set(['type', 'const', 'enum', 'required', 'properties', 'additionalProperties', 'anyOf', 'items', 'minimum', 'maximum', 'minLength', 'maxLength', 'pattern', 'default', 'description', 'title', 'multipleOf']);
@@ -94,6 +96,59 @@ test('exports: an artwork link and a recipe file that imports as a valid v1.0 ma
   assert.deepEqual(manifest.recipe.values, prepareMcpRecipe('poster-lab', { title: 'Jazz night', color: '#ff9b71' }).values);
 });
 
+test('a remix link opens the settings the call chose, and names the words it leaves out', async () => {
+  const values = { title: 'Jazz night', ratio: '9:16', color: '#ff9b71' };
+  const link = await mcpRemixLink('poster-lab', values);
+  assert.equal(link.url, `${MCP_REMIX_URL}?recipe=${link.token}`);
+  assert.deepEqual(link.leftOut, ['title']);
+  const opened = await decodeRecipeLink(link.url);
+  assert.deepEqual({ templateId: opened.templateId, values: opened.values, dropped: opened.dropped }, { templateId: 'poster-lab', values: { ratio: '9:16', color: '#ff9b71' }, dropped: [] });
+  assert.deepEqual(await mcpRemixLink('poster-lab', values), link, 'The same call gives the same link.');
+  const worded = await mcpRemixLink('poster-lab', values, { includeText: true });
+  assert.deepEqual(worded.leftOut, []);
+  assert.equal((await decodeRecipeLink(worded.token)).values.title, 'Jazz night');
+  assert.deepEqual((await decodeRecipeLink((await mcpRemixLink('image-grid')).token)).values, {}, 'A default call links to the agent at its defaults.');
+});
+
+test('remix links open on your own page, or come as a bare token', async () => {
+  const own = await mcpRemixLink('image-grid', { columns: 3 }, { remixUrl: 'https://example.com/make?lang=en#start' });
+  assert.equal(own.url, `https://example.com/make?lang=en&recipe=${own.token}#start`);
+  assert.equal((await decodeRecipeLink(own.url)).values.columns, 3);
+  assert.ok((await mcpRemixLink('image-grid', {}, { remixUrl: 'http://127.0.0.1:8090/' })).url.startsWith('http://127.0.0.1:8090/?recipe='));
+  assert.deepEqual(Object.keys(await mcpRemixLink('image-grid', {}, { remixUrl: null })), ['token', 'leftOut']);
+  for (const remixUrl of ['http://example.com', 'javascript:alert(1)', 'https://me:secret@example.com', '/agents', '']) await assert.rejects(mcpRemixLink('image-grid', {}, { remixUrl }), /remixUrl must/, remixUrl);
+  await assert.rejects(mcpRemixLink('image-grid', { columns: 99 }), /1 to 4/);
+});
+
+test('a batch plan runs as is, matches the recipe it came from, and exists only for one-picture agents', async () => {
+  const values = { style: 'cinematic', format: 'square cover' };
+  const plan = mcpBatchPlan('poster-lab', values);
+  assert.deepEqual({ ...batchRecipe(plan), maxFiles: 100 }, plan);
+  assert.deepEqual(batchRecipe({ templateId: 'poster-lab', values }).settings, plan.settings);
+  assert.deepEqual([plan.settings.treatment, plan.settings.ratio], ['cinema', '1:1'], 'Older recipe names still count; resolved defaults must not hide them.');
+  const seen = [];
+  const batch = await runRecipeBatch(plan, [{ name: 'a.png' }, { name: 'b.png' }], { digest: false, run: (file, settings) => { seen.push(settings); return { blob: new Blob(['x']), width: 1, height: 1 }; } });
+  assert.equal(batch.made, 2);
+  assert.deepEqual(seen, [plan.settings, plan.settings]);
+  for (const tool of AGENT_CATALOG) {
+    assert.equal(mcpBatchPlan(tool.id) !== null, batchOperation(tool.id) !== null, tool.id);
+    assert.equal('batch' in mcpOutputSchema(tool, { run: false }).properties, batchOperation(tool.id) !== null, tool.id);
+  }
+  assert.ok(!('batch' in await prepareMcpResult('image-grid')));
+});
+
+test('the longest words a recipe takes never fail a call', async () => {
+  let tooLong = 0;
+  for (const tool of AGENT_CATALOG) {
+    const words = Object.fromEntries(tool.fields.filter(field => field.type === 'textarea' || (field.type === 'text' && !['background', 'color', 'paper'].includes(field.id))).map(field => [field.id, Array.from({ length: ['title', 'text'].includes(field.id) ? 300 : 2000 }, (_, index) => String.fromCodePoint(0x4e00 + (index * 7919) % 20000)).join('')]));
+    const link = await mcpRemixLink(tool, words, { includeText: true });
+    assert.deepEqual(conforms(mcpOutputSchema(tool, { run: false }).properties.remix, link), [], tool.id);
+    assert.ok(link.leftOut.length === 0 || link.leftOut.length === Object.keys(words).length, tool.id);
+    if (link.leftOut.length) tooLong++;
+  }
+  assert.ok(tooLong > 0, 'Some words really are too long for a link.');
+});
+
 test('artwork URIs resolve only to catalog agents', () => {
   const resources = mcpArtworkResources();
   assert.equal(resources.length, AGENT_CATALOG.length);
@@ -115,6 +170,9 @@ test('the stdio adapter: every default call matches its outputSchema and carries
   assert.deepEqual(listed, mcpToolDefinitions());
   const replies = session(listed.map((tool, index) => ({ jsonrpc: '2.0', id: index + 10, method: 'tools/call', params: { name: tool.name, arguments: { brief: 'A bright test.' } } })));
   listed.forEach((tool, index) => {
+    const { remix, batch } = replies[index + 10].result.structuredContent;
+    assert.ok(remix.url.startsWith(`${MCP_REMIX_URL}?recipe=r1`), tool.name);
+    assert.equal(Boolean(batch), batchOperation(tool.name.slice('optimai.'.length)) !== null, tool.name);
     const { result } = replies[index + 10];
     assert.equal(result.isError, false, tool.name);
     assert.deepEqual(conforms(tool.outputSchema, result.structuredContent), [], tool.name);
