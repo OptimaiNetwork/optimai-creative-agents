@@ -40,7 +40,7 @@ download.download = result.filename;
 // URL.revokeObjectURL(url);
 ```
 
-The engine accepts actual local `File` objects only. PNG, JPEG and WebP signatures are checked before decoding; URLs, SVG and other file formats are rejected. Each file and exported PNG is limited to 20 MiB, images to 4096 pixels on either side, and retained decoded images and output canvases to 16 million pixels. Image Grid supports up to eight files within that combined pixel limit; the other processors use one. The engine cleans up bitmap, canvas and temporary object URL resources on success, failure and cancellation. The consumer owns and must revoke any URL it creates from the returned Blob.
+Inputs are local `File` objects only: PNG, JPEG and WebP, checked by signature before decoding; URLs, SVG and other formats are rejected. Limits: 20 MiB per file and per exported PNG, 4096 pixels a side, and 16 million pixels across retained images and output canvases. Image Grid takes up to eight files within that budget; the other processors take one. The engine releases its own bitmaps, canvases and object URLs on success, failure and cancellation. You own and must revoke any URL you create from the returned Blob.
 
 | Operation | Settings |
 | --- | --- |
@@ -49,7 +49,7 @@ The engine accepts actual local `File` objects only. PNG, JPEG and WebP signatur
 | `image-grid` | `columns`: 1–4; `gap`: 0–80 pixels; `crop`: smart or center; `background`: hex color |
 | `type-overlay` | `title`: 1–300 characters; `fontSize`: 12–240; `color`: hex color; `position`: top, center or bottom; `ink`: readable, image or exact ([readable titles](#readable-titles-and-image-palettes)) |
 
-For a fixed resize ratio, width determines height when supplied; supplying only height determines width. With the original ratio, a single supplied side preserves the source proportions, while supplying both sides creates that exact canvas. The cover or contain setting determines how the image fits this canvas. Cover fits use [focus-aware cropping](#focus-aware-cropping) unless `crop` is `center`. The color finish grades every pixel itself and needs no browser color-filter support. Rendering and PNG encoding run in the browser; Node tests use controlled canvas and image fixtures to verify the real exported engine, validation, geometry and resource cleanup.
+For a fixed resize ratio, width determines height when supplied; supplying only height determines width. With the original ratio, one supplied side preserves the source proportions, while both create that exact canvas. Cover fits use [focus-aware cropping](#focus-aware-cropping) unless `crop` is `center`.
 
 ### Composition workspaces
 
@@ -62,16 +62,16 @@ const output = await runCanvasLab(CANVAS_LAB_AGENTS['poster-lab'], [], {
 }, controller.signal);
 ```
 
-`mockup` creates a phone, desktop or gallery frame from one image. `bento` fits up to eight images into an asymmetric layout. `blend` and `transition` require exactly two images and use `mix: 0–100`; `transition` draws a real [still transition](#still-transitions) at that time rather than a crossfade. `palette` pulls one image's [color palette](#color-palettes) with `count` and `sort`. `glitch` draws a [seeded glitch](#seeded-glitch) on one still image with `amount: 0–100`, an `effect` and a `seed`. `print` turns one still image into a [print look](#print-looks) with a `look`, `scale`, `amount`, `seed`, an ink `color` and riso `inks`. `poster` and `letter` accept one optional background image and a plain-text title of 1–180 characters. Ratios are 1:1, 4:5, 16:9 and 9:16; output width is 1200 pixels. Each image retains the signature and size checks of the original processor, and retained normalized inputs share a 16-million-pixel budget. Pending decode and export can be cancelled; late bitmaps and temporary canvases are disposed. Every image these compositions cover, crop or frame uses [focus-aware cropping](#focus-aware-cropping); pass `crop: 'center'` for a classic centred fit. Poster and letter titles use [readable ink](#readable-titles-and-image-palettes) by default; pass `ink: 'exact'` to draw `color` unchanged. Titles are set in [balanced lines](#balanced-titles) with optical tracking and leading. These tools export PNGs, not video or model-generated artwork.
+`mockup` creates a phone, desktop or gallery frame from one image. `bento` fits up to eight images into an asymmetric layout. `blend` and `transition` need exactly two images and use `mix: 0–100`; `transition` draws a real [still transition](#still-transitions) at that time. `palette` pulls one image's [color palette](#color-palettes) (`count`, `sort`), `glitch` draws a [seeded glitch](#seeded-glitch) (`amount`, `effect`, `seed`) and `print` a [print look](#print-looks) (`look`, `scale`, `amount`, `seed`, ink `color`, riso `inks`). `poster` and `letter` accept one optional background image and a plain-text title of 1–180 characters, set in [balanced lines](#balanced-titles) with [readable ink](#readable-titles-and-image-palettes) unless `ink: 'exact'`. Ratios are 1:1, 4:5, 16:9 and 9:16; output is 1200 pixels wide. Inputs share the checks and 16-million-pixel budget above, and pending work can be cancelled. Crops are [focus-aware](#focus-aware-cropping); pass `crop: 'center'` for a centred fit. These tools export PNGs, not video or model-generated artwork.
 
 ### Focus-aware cropping
 
-A cover fit can only slide its crop along one axis, so a centred crop often cuts off an off-centre subject. Each image is analysed once from a thumbnail of at most 96 pixels on its long side, about a millisecond of work on a recent laptop. Two signals are combined:
+A centred crop often cuts off an off-centre subject. Each image is analysed once from a thumbnail of at most 96 pixels, about a millisecond of work, combining two signals:
 
 - **Detail**: Sobel gradient magnitude of luminance.
 - **Distinctiveness**: OKLab distance from the image's mean color, after the frequency-tuned salient-region method of Achanta et al., 2009.
 
-The crop then moves toward the window that holds the most interest near its centre. A small centre prior breaks ties. Transparent pixels score zero. The analysis has no model, network, face recognition or skin-tone heuristic. Flat images, matching aspect ratios and environments that cannot read canvas pixels keep the centred crop, so the result is never worse than a plain cover fit.
+The crop moves toward the window that holds the most interest near its centre, with a small centre prior to break ties. There is no model, network, face recognition or skin-tone heuristic. Flat images, matching aspect ratios and canvases that cannot be read keep the centred crop.
 
 The same engine is available on its own for your own layouts:
 
@@ -88,7 +88,7 @@ context.drawImage(bitmap, area.x, area.y, area.width, area.height, 0, 0, 1080, 1
 
 ### Vertical reframe
 
-`@optimai/creative-agents/reframe` turns a landscape clip into a 9:16, 4:5 or 1:1 one that follows the subject. It plans on small thumbnails, so a host samples the video (ten frames a second at 96 pixels wide is plenty), plans once and then draws every full frame with one `drawImage`.
+`@optimai/creative-agents/reframe` turns a landscape clip into a 9:16, 4:5 or 1:1 one that follows the subject. It plans once on small thumbnails (ten frames a second at 96 pixels wide is plenty), then draws every full frame with one `drawImage`.
 
 ```js
 import { planReframe, reframeOutputSize, reframeWindowAt, drawReframedFrame } from '@optimai/creative-agents/reframe';
@@ -102,9 +102,9 @@ drawReframedFrame(canvas.getContext('2d'), video, reframeWindowAt(plan, video.cu
 
 Each frame names a target on the axis the crop can slide along. An explicit `subject: { x, y }` wins, then the area-weighted centre of `faces` (boxes as fractions, from any detector you already run), then the [focus-aware crop](#focus-aware-cropping) of its pixels or `focus` map. Frames that say nothing hold the last target, and a shot that opens blank starts on its first subject.
 
-The camera is a small virtual operator. It holds still while the target stays inside a dead zone around the crop's centre (`deadZone`, 0.1 of the crop), follows through a One-Euro filter when the target leaves it (`minCutoff` 0.6 Hz, `beta` 12, see [landmark smoothing](#landmark-smoothing)), and never moves faster than `maxSpeed` (1.5 crop widths a second). A still subject therefore gives a perfectly still crop, even when detection wobbles by a few per cent.
+The crop holds still while the target stays inside a dead zone around its centre (`deadZone`, 0.1 of the crop), follows through a One-Euro filter when it leaves (`minCutoff` 0.6 Hz, `beta` 12, see [landmark smoothing](#landmark-smoothing)), and never moves faster than `maxSpeed` (1.5 crop widths a second).
 
-Hard cuts are found by comparing each thumbnail with the one before it ([`compareOutputs`](./host-integration.md#compare-two-results-with-a-beforeafter-slider)): a cut needs at least `cutChange` (0.25) of the pixels changed, the overall structure below `cutSimilarity` (0.5), and that structure at least `cutContrast` (0.3) below the median of the two pairs either side. Fast motion lowers every pair around it, while a cut is a sudden outlier, so a camera pan or a fast drone shot is not a cut. On real footage sampled five times a second, a fast drone shot's pairs fell to 0.43 while a true cut fell to −0.15. Mark a frame `cut: true` or `cut: false` to override. At a cut the filter resets and the crop jumps to the new shot's subject on that frame, and `reframeWindowAt` never slides across it. `mode: 'hold'` keeps one crop per shot at the shot's median subject, for talking heads.
+Hard cuts are found by comparing neighbouring thumbnails ([`compareOutputs`](./host-integration.md#compare-two-results-with-a-beforeafter-slider)): a cut needs at least `cutChange` (0.25) of the pixels changed, structure below `cutSimilarity` (0.5), and that structure at least `cutContrast` (0.3) below the median of the two pairs either side, so a fast pan or drone shot is not a cut. Mark a frame `cut: true` or `cut: false` to override. At a cut the crop jumps to the new shot's subject, and `reframeWindowAt` never slides across it. `mode: 'hold'` keeps one crop per shot at the shot's median subject, for talking heads.
 
 The plan is frozen: `windows` (one `{ time, x, y, width, height, target, cut, shot }` per sample, fractions of the source), `cuts`, `shots`, `axis` (`x` for a wide source, `y` for a tall one, `null` when the aspects match) and `moving` (the share of steps in which the crop moved). `reframeOutputSize` gives even export sizes for video encoders, never upscaled, with the long side capped at `maxSide` (1920). Plans are limited to 18,000 samples (30 minutes at 10 fps).
 
@@ -131,7 +131,7 @@ Frame-by-frame encoders (WebCodecs) seek to the middle of every frame, so the ex
 
 ### Perfect loop
 
-`@optimai/creative-agents/loop` finds the stretch of a clip that repeats without a visible jump. `findLoop(frames, { minSeconds, maxSeconds })` scores every in/out pair that fits the window on tiny luma thumbnails: the *seam* (SSIM-lite between the frame playback would show next and the loop's first frame) and *motion continuity* (the same score for the neighbours on both sides, so a pendulum at the same spot swinging the other way does not pass). Among near-equal pairs the shortest wins, so a periodic clip gives its true period, not a multiple. A seam scoring below `cleanSeam` (0.9) gets a crossfade that grows with the shortfall (0.15–0.6 s, never more than a third of the loop); `crossfade: 'always' | 'never'` forces it.
+`@optimai/creative-agents/loop` finds the stretch of a clip that repeats without a visible jump. `findLoop(frames, { minSeconds, maxSeconds })` scores every in/out pair on tiny luma thumbnails for the *seam* (SSIM-lite between the frame playback would show next and the loop's first frame) and *motion continuity* (the same score for the neighbours on both sides). Among near-equal pairs the shortest wins, so a periodic clip gives its true period. A seam below `cleanSeam` (0.9) gets a crossfade of 0.15–0.6 s, never more than a third of the loop; `crossfade: 'always' | 'never'` forces it.
 
 ```js
 import { planVideoLoop, loopFrameAt, renderLoopFrame, drawLoopTimeline, createLoopRenderer, describeLoop } from '@optimai/creative-agents/loop';
@@ -146,13 +146,11 @@ const renderer = createLoopRenderer({ loop, video, context: out.getContext('2d')
 await exportCanvasVideo({ probe: await probeVideoExport({ ...size, fps: 30, audio: false, mediabunny }), mediabunny, canvas: out, frames: renderer.frames, fps: 30, render: renderer.render, signal });
 ```
 
-With a crossfade of `c` seconds the loop plays the source from `start + c` to `end` and blends its last `c` seconds into `start … start + c`, so the last output frame already shows the first: one loop lasts `duration = period − c`. The renderer seeks per frame (twice on a blended frame), so WebCodecs exports are frame-exact; the real-time recorder paces by the wall clock, so a slow seek can stretch a frame there. Loops are silent by design. `loopRecipeSettings(values)` maps the Perfect Loop template's `length` (short 0.8–3 s, medium 2–6 s, long 4–10 s) and `seam` choices. Searches take at most 900 samples and clips up to 60 seconds; 600 samples score in about 0.2 s in Node.
+With a crossfade of `c` seconds the loop plays from `start + c` to `end` and blends its last `c` seconds into `start … start + c`, so it lasts `period − c`. WebCodecs exports are frame-exact; the real-time recorder paces by the wall clock, so a slow seek can stretch a frame. Loops are silent by design. `loopRecipeSettings(values)` maps the Perfect Loop template's `length` (short 0.8–3 s, medium 2–6 s, long 4–10 s) and `seam` choices. Limits: 900 samples and clips up to 60 seconds.
 
 ### Pixel color grade
 
-Image Finish used to rely on the browser's canvas `filter`, which some browser versions lack, and there the presets silently did nothing. It now grades every pixel itself, in OKLab, so a finish looks the same in every browser and the same image, preset, intensity and seed always give identical bytes.
-
-Each pixel goes from sRGB to linear light (exposure), then to OKLab, where the look is applied:
+Image Finish grades every pixel itself in OKLab, so a finish looks the same in every browser, and the same image, preset, intensity and seed always give identical bytes. Exposure is applied in linear light and the rest of the look in OKLab:
 
 | Setting | Range (identity) | What it does |
 | --- | --- | --- |
@@ -165,7 +163,7 @@ Each pixel goes from sRGB to linear light (exposure), then to OKLab, where the l
 | `shadowHue`/`shadowTint`, `highlightHue`/`highlightTint` | 0–360°, 0 to 0.1 (0) | Split toning: one hue pushed into the shadows, another into the highlights. |
 | `grain` | 0 to 1 (0) | Seeded luminance grain, strongest in the midtones, keyed on pixel coordinates. |
 
-The five presets (`original`, `noir`, `warm`, `cool`, `punchy`) are combinations of these settings; `intensity` scales every setting from the identity, so 0 is always the untouched image. Large images are graded in bands of rows and stay cancellable. `output.colorEngine` reports `pixel`. Pass `colorEngine: 'css'` for the previous filter look; it is also the fallback when a context cannot read its own pixels. Saved recipes need no new field.
+The five presets (`original`, `noir`, `warm`, `cool`, `punchy`) combine these settings; `intensity` scales each from its identity, so 0 is the untouched image. Large images are graded in cancellable bands. `output.colorEngine` reports `pixel`. `colorEngine: 'css'` gives the older filter look; it is also the fallback when a context cannot read its own pixels.
 
 The engine is a public module that runs on any RGBA buffer in Node and the browser:
 
@@ -179,11 +177,11 @@ ctx.putImageData(pixels, 0, 0);
 const swatch = gradeColor('#d8b48c', 'cool');                                         // preset chips and previews
 ```
 
-`gradePixels(rgba, width, height, grade, { seed, rows })` grades in place and keeps alpha; `rows: [start, end)` grades one band with the same result as a single pass. `resolveGrade(presetOrSettings, amount)` validates and freezes a grade. Live camera effects still use the canvas filter.
+`gradePixels(rgba, width, height, grade, { seed, rows })` grades in place and keeps alpha; `rows: [start, end)` grades one band with the same result as a single pass. `resolveGrade(presetOrSettings, amount)` validates and freezes a grade.
 
 ### LUTs and film looks
 
-After the grade, Image Finish can apply a 3D lookup table: one of three original film looks (`film`: `golden`, `teal-amber` or `matte`) or a creator's own `.cube` file (`lut`: the file's text, which wins over `film`). `intensity` scales the LUT together with the grade, the look is applied in the same cancellable bands, and `output.lut` names what was applied. A look needs the pixel engine: with `colorEngine: 'css'`, or where a context cannot read its pixels, the run fails with a clear message instead of silently dropping the look. Both settings are engine-only, so saved recipes need no new field.
+After the grade, Image Finish can apply a 3D lookup table: an original film look (`film`: `golden`, `teal-amber` or `matte`) or a creator's own `.cube` text (`lut`, which wins over `film`). `intensity` scales the LUT with the grade, and `output.lut` names what was applied. A look needs the pixel engine: with `colorEngine: 'css'`, or a context that cannot read its pixels, the run fails with a clear message. Both settings are engine-only, not recipe fields.
 
 | Film | Character |
 | --- | --- |
@@ -206,7 +204,7 @@ const cube = formatCubeLut(createLut(([r, g, b]) => [b, g, r], { size: 17, title
 
 ### Grade and LUT on the graphics card
 
-`@optimai/creative-agents/gpu-pixels` runs the same grade and LUT as one WebGPU compute pass, behind the same arguments. Where WebGPU is missing, refused or lost, the processor quietly runs the CPU functions instead and says so, so a host never needs two code paths.
+`@optimai/creative-agents/gpu-pixels` runs the same grade and LUT as one WebGPU compute pass with the same arguments. Where WebGPU is missing, refused or lost, it runs the CPU functions instead and says so.
 
 ```js
 import { createGpuPixelProcessor } from '@optimai/creative-agents/gpu-pixels';
@@ -220,7 +218,7 @@ await pixels.applyLut(image.data, width, height, lut, { amount: 0.5, rows: [0, 2
 pixels.destroy();
 ```
 
-`run` grades and then applies the LUT, the order Image Finish uses. Pixels change in place, alpha is never touched, and runs are queued in call order. The shader reads the CPU's own sRGB decode and encode tables and hashes grain from the same integers, so a WebGPU result matches the CPU result to within one level per channel. In headless Chrome on an Apple GPU, about 0.005% of channels differed, by exactly one level. A 12-megapixel grade plus LUT took about 35 ms there, against about 1.5 s on the CPU. Arguments are checked exactly as on the CPU, with the same messages, and bad ones reject the promise. A pass the GPU refuses is redone on the CPU from the untouched pixels. Pass `fallback: false` to get the error instead. The CPU functions stay the reference: use them when you need identical bytes on every device.
+`run` grades, then applies the LUT. Pixels change in place, alpha is never touched, and runs are queued in call order. A WebGPU result matches the CPU within one level per channel; use the CPU functions when you need identical bytes on every device. A 12-megapixel grade plus LUT took about 35 ms in headless Chrome on an Apple GPU, against about 1.5 s on the CPU. Bad arguments reject the promise with the CPU's messages. A pass the GPU refuses is redone on the CPU from the untouched pixels; `fallback: false` gives you the error instead.
 
 `runLocalTool('image-filter', files, values, signal, { pixels })` hands Image Finish's grade and LUT to such a processor in one call, and reports `output.pixelBackend`.
 
@@ -235,7 +233,7 @@ pixels.printBackend({ look: 'error diffusion' });           // 'cpu': Floyd–St
 await runCanvasLab('print', files, values, { signal, pixels }); // Print Shop on the GPU; output.pixelBackend says where
 ```
 
-A histogram pass comes back first (1 KB), so the tone stretch and the dot-gain darkness use the CPU's own tables. Cell and pixel passes then work in integer maths, and halftone builds an integer summed-area table on the card. **Bayer and blue noise match the CPU byte for byte, and so does riso for real ink pairs.** Riso's ink split is float32 on the card, so two inks that are almost the same colour can flip a rare cell. Halftone dot edges are float32 too, and stay within one level. In headless Chrome on an Apple GPU, a 12-megapixel print took 30–50 ms per look with upload and read-back included, against 0.6–1 s on the CPU. Floyd–Steinberg carries its error from cell to cell, so `print()` runs it on the CPU. A failed pass is redone on the CPU too, unless `fallback` is `false`. `planPrintGrain`, `printToneLevels` and `printDarkTable` from `print` are the shared steps both paths use.
+**Bayer and blue noise match the CPU byte for byte, and so does riso for real ink pairs**; two riso inks that are almost the same colour can flip a rare cell, and halftone stays within one level. A 12-megapixel print took 30–50 ms per look in headless Chrome on an Apple GPU, against 0.6–1 s on the CPU. Floyd–Steinberg carries its error from cell to cell, so `print()` runs it on the CPU. A failed pass is redone on the CPU too, unless `fallback` is `false`. `planPrintGrain`, `printToneLevels` and `printDarkTable` from `print` are the steps both paths share.
 
 ### Camera and video frames on the graphics card
 
@@ -257,20 +255,20 @@ const { pixels: rgba } = await pixels.frame(bitmap, { print: 'halftone' });     
 - **Size.** `width` and `height` set the output size and default to the source's size. Scaling takes the nearest pixel. Each side can be up to 8192 pixels, and the frame up to 16 million.
 - **Drawing.** The first frame gives `target` a WebGPU context (premultiplied alpha, the browser's preferred format). The canvas then shows the card's bytes exactly, and `toDataURL`, `toBlob`, `drawImage` and `captureStream` read the frame as drawn. A canvas that already has a 2D context keeps it and gets the frame through a read-back.
 - **Read-backs.** A print reads back only its 1 KB histogram. Floyd–Steinberg reads the whole frame back for the CPU, and the frame then goes up again to be drawn. A `VideoFrame` is held until the card has used it, so you can `close()` it as soon as the promise resolves.
-- **Matching the CPU.** Results match `run` and `print`. In headless Chrome on an Apple GPU, canvas and `VideoFrame` sources matched the CPU chain within one level, and Bayer, blue noise, riso and every scaled frame matched byte for byte. At 1280×720, a frame took about 1 ms for grade and LUT and 2–4 ms for riso or halftone, finished on the card. The CPU path took 45–115 ms.
+- **Matching the CPU.** Results match `run` and `print`, within one level. At 1280×720, a frame took about 1 ms for grade and LUT and 2–4 ms for riso or halftone in headless Chrome on an Apple GPU, against 45–115 ms on the CPU.
 - **CPU fallback.** Without WebGPU, `frame` draws the source into the canvas's 2D context and runs the CPU functions. If the graphics card fails after a canvas already has a WebGPU context, that canvas cannot switch to 2D. `frame` then rejects with `code: 'canvas-taken'`: pass a new canvas, and later frames run on the CPU.
 
 ### Readable titles and image palettes
 
-A title color that reads on a dark photo can vanish on a bright one. Poster Lab, Letter Pose and Title Frame sample the composition behind the title block (a thumbnail of at most 64 pixels), find its dominant colors, and check the ink against every color that covers at least 5% of that area. The `ink` setting chooses what happens:
+Poster Lab, Letter Pose and Title Frame sample the composition behind the title block, find its dominant colors, and check the ink against every color that covers at least 5% of that area. `ink` chooses what happens:
 
 | `ink` | Behaviour |
 | --- | --- |
-| `readable` (default) | Keep `color` when it reaches 3:1 WCAG contrast (AA for large text) over each of those colors. When a small lightness move is enough, move only its OKLCH lightness, by the smallest step that passes, so the hue the creator chose survives. When it would take a big move (white turning grey over a bright sky), keep the color and draw the lightest scrim that passes behind the title instead; see [calm title placement](#calm-title-placement). `scrim: 'off'` always moves the lightness. |
+| `readable` (default) | Keep `color` when it reaches 3:1 WCAG contrast (AA for large text) over each of those colors. Otherwise move only its OKLCH lightness, by the smallest step that passes. When that would take a big move, keep the color and draw the lightest scrim that passes behind the title; see [calm title placement](#calm-title-placement). `scrim: 'off'` always moves the lightness. |
 | `image` | Start from the photo's accent (its most vivid color that is also present), then apply the same check. Falls back to `color`. |
 | `exact` | Draw `color` unchanged, as before. |
 
-The result reports the ink actually drawn as `output.ink`, so a host can say so ("Ink adjusted to #5c8300 to stay readable"). Title Frame also draws its outline on the far side of the background: a light halo behind a title darker than the image. Environments that cannot read canvas pixels draw `color` unchanged. Saved recipes need no new field.
+`output.ink` reports the ink actually drawn, so a host can say so. Title Frame also draws its outline on the far side of the background. Environments that cannot read canvas pixels draw `color` unchanged.
 
 The color engine is a public module that runs in Node and the browser:
 
@@ -298,7 +296,7 @@ const hover = mixColors(color, '#ffffff', 0.2);                          // mixe
 
 ### Balanced titles
 
-Poster Lab, Letter Pose and Title Frame set their titles with a line breaker instead of first-fit wrapping. At the largest size that fits, the title keeps the fewest lines it needs, and the words are spread across those lines so they are as even as possible: no long first line over a lone last word. Hard line breaks in the title are kept. A title shrinks before any word is split between characters, and Poster Lab and Letter Pose shrink a long title rather than dropping its last lines. Type is optically sized: tracking tightens from +0.01em at 16px to −0.02em at 128px and leading from 1.25 to 1.08, so large titles sit tight and small ones stay open. `output.lines` reports the lines as drawn. Saved recipes need no new field.
+Poster Lab, Letter Pose and Title Frame use the fewest lines a title needs at the largest size that fits, with the words spread as evenly as possible. Hard line breaks are kept. A title shrinks before any word is split or, in Poster Lab and Letter Pose, any line is dropped. Tracking tightens from +0.01em at 16px to −0.02em at 128px and leading from 1.25 to 1.08. `output.lines` reports the lines as drawn.
 
 The typesetter is a public module that works with any measure function, in Node or the browser:
 
@@ -312,15 +310,15 @@ context.letterSpacing = `${title.tracking}px`;
 title.lines.forEach((line, index) => context.fillText(line, 60, 80 + index * title.lineHeight));
 ```
 
-`breakLines(text, { measure, width, fontSize, wrap, tracking })` breaks at one size. `wrap` is `balance` (default: the minimum number of lines, every line as even as possible), `pretty` (paragraph style: even lines and a free last line, but never a lone short word) or `greedy` (first fit). It is a small dynamic program over whole words, the idea behind Knuth–Plass line breaking without hyphenation. `fitTitle` searches sizes from `maxSize` down to `minSize`, measures each word and character once, and reports `fits: false` when nothing fits and `split: true` when a word had to be broken. `opticalSize(fontSize)` returns the tracking (em) and leading it uses; pass `tracking` or `leading` to override them.
+`breakLines(text, { measure, width, fontSize, wrap, tracking })` breaks at one size. `wrap` is `balance` (default: the fewest lines, as even as possible), `pretty` (even lines and a free last line, but never a lone short word) or `greedy` (first fit). `fitTitle` searches sizes from `maxSize` down to `minSize` and reports `fits: false` when nothing fits and `split: true` when a word had to be broken. `opticalSize(fontSize)` returns the tracking (em) and leading it uses; pass `tracking` or `leading` to override them.
 
 ### Calm title placement
 
-Poster Lab and Letter Pose place their titles with `position: 'auto'` by default: the title block goes to the calmest part of the composed image instead of over the subject. The smart-crop focus map of the composition (the same 96-pixel analysis used for cropping) is turned into a summed-area table, and the block is scored at a grid of spots inside the frame, below the credit line. Each spot's score is the interest under the block plus a little breathing room, relative to the image's average, plus a gentle cost for leaving the layout's usual spot (bottom for Poster Lab, centre for Letter Pose). The title moves only when the new spot is clearly calmer (by a quarter of the image's average interest), so a flat, evenly busy or ambiguous image keeps the classic layout. Left-aligned compositions can also move sideways. The Poster Lab shade follows a title that moved to the top; otherwise it darkens the bottom as before. A blank artboard, an image whose pixels cannot be read, and the fixed `top`, `center` and `bottom` positions never search.
+Poster Lab and Letter Pose use `position: 'auto'` by default: the title goes to the calmest part of the composed image instead of over the subject. The block is scored at a grid of spots on the smart-crop focus map, with a gentle cost for leaving the layout's usual spot (bottom for Poster Lab, centre for Letter Pose). It moves only when the new spot is clearly calmer, by a quarter of the image's average interest. Left-aligned compositions can also move sideways, and the Poster Lab shade follows the title. A blank artboard, an unreadable image and the fixed `top`, `center` and `bottom` positions never search.
 
 Title Frame keeps its `position` field (`bottom` by default) and also accepts `position: 'auto'`.
 
-A scrim is drawn only when the chosen ink still fails 3:1 contrast where the title landed and a small lightness move would not fix it: a soft rounded panel, black behind light ink and white behind dark ink, at the lowest opacity (in 1% steps, from 15% so it is never invisibly faint, up to 60%) that passes over every color behind the title. If even that falls short, the ink also moves over what the scrim leaves. `output.placement` (`{ position, x, y, moved }`) and `output.scrim` (`{ color, opacity }` or null) report what was drawn; `scrim: 'off'` and `ink: 'exact'` keep the earlier behaviour. Saved recipes need no new field.
+A scrim is drawn only when the ink still fails 3:1 contrast and a small lightness move would not fix it: a soft rounded panel, black behind light ink and white behind dark, at the lowest opacity (15–60%) that passes. If that falls short, the ink also moves. `output.placement` (`{ position, x, y, moved }`) and `output.scrim` (`{ color, opacity }` or null) report what was drawn; `scrim: 'off'` and `ink: 'exact'` turn this off.
 
 The placement steps are a public module that runs in Node and the browser:
 
@@ -337,9 +335,9 @@ const { ink, scrim } = chooseTitleInk(backgroundsUnder(place), { prefer: ['#ffff
 
 ### Still transitions
 
-Transition Lab draws one frame of a move between two shots at `mix` (0–100, the time through the move) and a strip of the whole move. `transition` picks the move: `wipe` (a feathered edge travelling in `direction`: `right`, `left`, `down` or `up`), `radial` (an iris opening from the centre), `luma` (the brightest parts of the first shot give way first, like light burning through), `push` (both shots slide together in `direction`) or `dissolve`. The recipe's technique names are aliases: *match cut* draws `radial`, *camera move* `push`, *light wipe* `wipe` and *morph* `luma`. `pace` sets the feathered edge (`quick` 4%, `gentle` 15%, `slow cinematic` 35% of the move) and time is eased in and out, so the default middle frame is the true midpoint and evenly spaced frames read as motion. Frame 0 is exactly the first shot and frame 100 exactly the second.
+Transition Lab draws one frame of a move between two shots at `mix` (0–100, the time through the move) and a strip of the whole move. `transition` is `wipe` (a feathered edge travelling in `direction`: `right`, `left`, `down` or `up`), `radial` (an iris from the centre), `luma` (the brightest parts of the first shot give way first), `push` (both shots slide together in `direction`) or `dissolve`. Recipe aliases: *match cut* draws `radial`, *camera move* `push`, *light wipe* `wipe` and *morph* `luma`. `pace` sets the feathered edge (`quick` 4%, `gentle` 15%, `slow cinematic` 35% of the move) and time is eased in and out. Frame 0 is exactly the first shot and frame 100 exactly the second.
 
-`frames` (default 5; 0, or 2–12) sets the strip: one PNG of evenly spaced frames, each at most 320 pixels wide. The result adds `output.transition` (`{ style, direction, pace, progress }`, with `requested` when a canvas that cannot read its pixels fell back to a dissolve) and `output.strip` (`{ blob, width, height, frames }`, where `frames` lists each frame's time in percent, or null). A dissolve needs no pixel reads. Reference Blend keeps its plain `mix` crossfade, and saved recipes need no new field. The run itself is a still preview; for a video of the whole move, `createTransitionClip` draws each frame for [video export](./host-integration.md#export-video-with-webcodecs-or-the-recorder).
+`frames` (default 5; 0, or 2–12) sets the strip: one PNG of evenly spaced frames, each at most 320 pixels wide. The result adds `output.transition` (`{ style, direction, pace, progress }`, with `requested` when a canvas that cannot read its pixels fell back to a dissolve) and `output.strip` (`{ blob, width, height, frames }`, each frame's time in percent, or null). For a video of the whole move, `createTransitionClip` draws each frame for [video export](./host-integration.md#export-video-with-webcodecs-or-the-recorder).
 
 The compositor is a public module that works on any RGBA buffers in Node and the browser:
 
@@ -355,7 +353,7 @@ const times = transitionTimes(8);                                               
 
 ### Seeded glitch
 
-Glitch Cut draws a still-image glitch from a seed, so a shared recipe brings back the exact same picture. `effect` picks the look: `blocks` (shifted row bands and shuffled blocks), `trails` (a wide RGB split smeared into colour trails) or `echoes` (faint offset copies and deeper scanlines). The recipe's treatment names are aliases: *block displacement* draws `blocks`, *colour trails* `trails` and *frame echoes* `echoes`. `amount` (0–100, default 35) scales every part of it, and 0 is the untouched image. `seed` (a whole number from 0 to 999999, default 1) is a recipe field: the same image, effect, amount and seed give identical bytes on every engine, and another seed gives another arrangement. It is a still effect and never flashes.
+Glitch Cut draws a still-image glitch from a seed. `effect` is `blocks` (shifted row bands and shuffled blocks), `trails` (a wide RGB split smeared into colour trails) or `echoes` (faint offset copies and deeper scanlines). Recipe aliases: *block displacement* draws `blocks`, *colour trails* `trails` and *frame echoes* `echoes`. `amount` (0–100, default 35) scales every part, and 0 is the untouched image. The same image, effect, amount and `seed` (0–999999, default 1) give identical bytes on every engine. It is a still effect and never flashes.
 
 The result adds `output.glitch` (`{ effect, seed, amount, engine }`). `engine` is `pixels` for the full glitch, or `bands` where a canvas cannot read its pixels: then only the seeded band shifts and a soft tint are drawn, still reproducible from the seed.
 
@@ -369,7 +367,7 @@ const plan = planGlitch(width, height, { effect: 'trails', amount: 60, seed });
 glitchPixels(image.data, width, height, plan, image.data);              // in place
 ```
 
-`planGlitch` returns the layout (row `bands` with their `shift`, `blocks` with their move, the RGB `split`, `scanlines` and `echoes`) so a host can explain or animate it. `mulberry32(seed)` is the generator underneath, and `resolveGlitch` validates settings on their own. The plan uses only the generator and basic arithmetic, never `Math.sin` or other functions whose last bit can differ between engines.
+`planGlitch` returns the layout (row `bands` with their `shift`, `blocks` with their move, the RGB `split`, `scanlines` and `echoes`) so a host can explain or animate it. `mulberry32(seed)` is the generator underneath, and `resolveGlitch` validates settings on their own.
 
 ### Print looks
 
@@ -383,7 +381,7 @@ Print Shop prints one still image on paper (`paper`, default a warm `#f4efe6`). 
 | `bayer` | *ordered dither* | An 8 × 8 Bayer threshold: the crisp crosshatch of early screens |
 | `blue-noise` | *blue-noise grain* | A 64 × 64 void-and-cluster threshold tile: even grain without a visible pattern |
 
-The one-color looks print in `color` (default `#1f2433`). `scale` (1–12, default 3) is the dither cell in pixels; halftone cells are four times larger. `amount` (0–100, default 100) mixes the print over the original, and 0 is the untouched image. `seed` (0–999999, default 1) moves and turns the blue-noise tile and sets the riso misregistration: the same image and settings give identical bytes on every engine. Tones are stretched between their 0.5th and 99.5th percentiles first, so flat photos still print with a full range, and midtones are then lightened as prepress does for dot gain (`dotGain`, 0–1, default 0.45: coverage becomes x·(1 − g) + x²·g; 0 prints tones linearly), so a moody photo still shows its faces. A print needs pixel reads: on a canvas that cannot read them, Print Shop fails with a clear message rather than exporting the unprinted image. The result adds `output.print` (`{ look, scale, amount, seed, inks | ink, paper }`, plus `angle` and `dot` for a halftone that is not round at 45°, and `misregister` for a riso with a chosen register).
+The one-color looks print in `color` (default `#1f2433`). `scale` (1–12, default 3) is the dither cell in pixels; halftone cells are four times larger. `amount` (0–100, default 100) mixes the print over the original. `seed` (0–999999, default 1) moves the blue-noise tile and sets the riso misregistration: the same image and settings give identical bytes on every engine. Tones are stretched between their 0.5th and 99.5th percentiles, then lightened for dot gain (`dotGain`, 0–1, default 0.45: coverage becomes x·(1 − g) + x²·g). On a canvas that cannot read pixels, Print Shop fails with a clear message rather than exporting the unprinted image. The result adds `output.print` (`{ look, scale, amount, seed, inks | ink, paper }`, plus `angle` and `dot` for a halftone that is not round at 45°, and `misregister` for a riso with a chosen register).
 
 Paper and screen are optional recipe settings, and a recipe without them prints exactly as before:
 
@@ -406,11 +404,11 @@ printPixels(image.data, width, height, { look: 'riso', misregister: 0 }, image.d
 const [pink, blue] = separateDuotone([180, 90, 140], '#ff48b0', '#0078bf');                       // ink coverages, 0–1
 ```
 
-`bayerMatrix(size)` and `blueNoiseMatrix(size)` return the threshold ranks for your own shaders, and `resolvePrint` validates settings on their own. Every look uses integer math, basic arithmetic and `Math.sqrt` only; the blue-noise tile is built once from integer weights, so it does not depend on the last bit of `Math.exp`, and `printScreen(angle)` gives a turned screen's cosine and sine from a fixed Taylor series rather than `Math.cos`. The graphics card (`gpu-pixels` `print()`) takes the same `angle`, `dot`, `paper` and `misregister`; the classic 45° round screen keeps its exact shader path.
+`bayerMatrix(size)` and `blueNoiseMatrix(size)` return the threshold ranks for your own shaders, `printScreen(angle)` a turned screen's cosine and sine, and `resolvePrint` validates settings on their own. The graphics card (`gpu-pixels` `print()`) takes the same settings.
 
 ### Color palettes
 
-Palette Pull reads the colors one photo is made of and draws them as a swatch card on the palette's own background: the photo above (or beside, at 16:9) and one swatch per color, labelled with its name, hex, `oklch()` value and share of the image. `count` (2–12 for the engine, 3–12 in recipes, default 6) is how many colors to find, and `sort` orders them: `weight` (*by presence*, most present first), `lightness` (*by lightness*, light to dark) or `hue` (*by hue*, around the wheel with neutrals last). Colors come from a thumbnail of the whole photo (longest edge 192 px), not the crop the card shows, through the same deterministic OKLab k-means as `dominantColors`, so the same photo always gives the same palette and never a color it lacks. A palette needs pixel reads: on a canvas that cannot read them, Palette Pull fails with a clear message rather than inventing colors. The result adds `output.palette` (`{ name, sort, colors: [{ name, hex, oklch, css, weight }], roles: { background, text, accent } }`), named after the selected file.
+Palette Pull reads the colors of one photo and draws a swatch card: the photo and one swatch per color, labelled with its name, hex, `oklch()` value and share of the image. `count` is 2–12 for the engine, 3–12 in recipes (default 6). `sort` is `weight` (*by presence*), `lightness` (*by lightness*, light to dark) or `hue` (*by hue*, neutrals last). Colors come from a thumbnail of the whole photo, not the crop the card shows, through the same deterministic k-means as `dominantColors`. On a canvas that cannot read pixels, it fails with a clear message rather than inventing colors. The result adds `output.palette` (`{ name, sort, colors: [{ name, hex, oklch, css, weight }], roles: { background, text, accent } }`), named after the selected file.
 
 `roles.background` is the most present color, `roles.text` reads over it at 4.5:1 or better (a palette color when one does, otherwise one whose lightness was moved) and `roles.accent` is the most vivid color that is also present, or `null` for a grey palette. Names are plain English from OKLCH lightness, chroma and hue (`deep teal`, `light orange`, `warm white`); two colors that share a name become `dark blue` and `dark blue 2`.
 
@@ -452,7 +450,7 @@ The recipe is `{ templateId, values }` (portable values, checked like a saved re
 
 `createBatchZip` saves every made picture (`01-holiday.png`, `02-holiday.png`: numbered, so names never collide) plus a `manifest.json` with each file's run record and each failure's reason. Source file names stay out of the manifest unless `sourceNames: true`.
 
-The ZIP writer is its own dependency-free subpath, `@optimai/creative-agents/zip`: `createStoreZip(entries)` returns a Blob and `storeZipBytes(entries)` a Uint8Array for servers and build scripts. Entries are stored, not compressed (pictures are compressed already), names are UTF-8 and must be relative paths without `..`, empty or duplicate parts, and every entry carries one fixed time (1980-01-01 unless `date` is given), so the same entries always give the same bytes. There is no ZIP64: at most 10,000 entries and 2 GiB. `crc32(bytes, previous)` is exported too.
+The ZIP writer is its own dependency-free subpath, `@optimai/creative-agents/zip`: `createStoreZip(entries)` returns a Blob and `storeZipBytes(entries)` a Uint8Array for servers and build scripts. Entries are stored, not compressed. Names are UTF-8 and must be relative paths without `..`, empty or duplicate parts; every entry carries one fixed time (1980-01-01 unless `date` is given), so the same entries give the same bytes. At most 10,000 entries and 2 GiB (no ZIP64). `crc32(bytes, previous)` is exported too.
 
 ### Tier-0 verification
 
@@ -493,7 +491,7 @@ const settings = canvasLabRecipeSettings('poster-lab', {
 const output = await runCanvasLab(settings.operation, [], settings, controller.signal);
 ```
 
-The normalizer merges source defaults, maps legacy poster `format` to `ratio`, letter `text` to `title`, `style` to `treatment`, glitch `intensity` to `amount`, glitch treatment names to `effect`, print style names to `look` and palette order names to `sort`. Explicit canonical values win. It validates recipe values and the final engine settings. Do not merge defaults into supplied values before calling it: that would conceal whether a canonical setting was explicitly selected. Raw `runCanvasLab` remains available for applications using direct bounded engine settings.
+The normalizer merges source defaults and maps legacy names: poster `format` to `ratio`, letter `text` to `title`, `style` to `treatment`, glitch `intensity` to `amount`, glitch treatments to `effect`, print styles to `look` and palette orders to `sort`. Explicit canonical values win, so do not merge defaults into the values before calling it. `runCanvasLab` itself takes direct engine settings.
 
 ## Selected-agent model setup
 
@@ -521,7 +519,7 @@ if (policy.mode === 'automatic') {
 // unsupported: keep basic filters, procedural demos, canvas tools or guided direction available.
 ```
 
-Data Saver and 2G connections use manual setup. Large models also use manual setup on 3G or when reported device memory is below 4 GB. A required but unavailable WebGPU environment is unsupported. Automatic mode prepares only the selected reviewed model; it does not download every catalog model. The host still performs capability checks beyond this coarse policy. Cancel preparation when a workspace closes, preserve its user's input and offer a deliberate retry; cancel is not permission to restart a download automatically.
+Data Saver and 2G connections use manual setup, and so do large models on 3G or when reported device memory is below 4 GB. A required but unavailable WebGPU environment is unsupported. Automatic mode prepares only the selected reviewed model. Cancel preparation when a workspace closes, preserve its user's input and offer a deliberate retry; cancel is not permission to restart a download automatically.
 
 ### Setup controller and sizes
 
@@ -544,7 +542,7 @@ await setup.check({ autoStart: true }); // ready, unsupported, observes a load a
 stopButton.onclick = () => setup.abort(); // back to idle; late progress from the stopped run is ignored
 ```
 
-The state object is frozen and replaced on every change, so `subscribe`/`getState` work directly with React's `useSyncExternalStore`. Progress accepts `{ stage | phase, loaded, total, progress, message }`: a fraction is converted to bytes with the declared `bytes`, a reported `total` replaces it, and bytes never move backwards within one run. A `verify` stage becomes `verifying`. A second `start()` joins the running one, a user's `start()` or `abort()` during `check()` wins over the late check result, and a check that finds a load already running polls it (`pollMs`, default 800) instead of starting a duplicate download; `abort()` then calls your `cancel`. `reset({ state, message })` resyncs after the model was released elsewhere. With a `check`, the controller starts in `checking` so no Download button flashes before the first check; `policy` may be a function so browser hints are read at check time rather than during server rendering; `dispose()` on unmount stops only this controller's own download and polling, never a load it merely observed. `formatBytes` uses decimal units as operating systems show downloads (`453 MB`, `3.8 MB`, `1.7 GB`), and `describeModelProgress({ loaded, total })` gives `"120 MB of 453 MB"`.
+The state object is frozen and replaced on every change, so `subscribe`/`getState` work with React's `useSyncExternalStore`. Progress accepts `{ stage | phase, loaded, total, progress, message }`: a fraction is converted to bytes with the declared `bytes`, a reported `total` replaces it, and bytes never move backwards within a run. A second `start()` joins the running one, and a user's `start()` or `abort()` during `check()` wins over the late result. A check that finds a load already running polls it (`pollMs`, default 800); `abort()` then calls your `cancel`. `reset({ state, message })` resyncs after the model was released elsewhere. With a `check`, the controller starts in `checking`; pass `policy` as a function so browser hints are not read during server rendering. `dispose()` on unmount stops only this controller's own download and polling. `formatBytes` uses decimal units (`453 MB`, `1.7 GB`), and `describeModelProgress({ loaded, total })` gives `"120 MB of 453 MB"`.
 
 `downloadVisionModel`, `loadVisionModelBuffer` and browser writer `load()` remain explicit function calls internally. Recipes contain neither download policy nor model/worker URLs. Inference stays separate from setup: preparing a model does not generate a new take, request a camera or trigger paid production.
 
@@ -556,7 +554,7 @@ Install the reviewed optional dependency in your isolated browser host:
 npm install --save-exact @mlc-ai/web-llm@0.2.85
 ```
 
-Create a local worker entry that imports `WebWorkerMLCEngineHandler` from the installed WebLLM dependency and calls the kit's `attachBrowserWritingWorker(WebWorkerMLCEngineHandler)`. Bundle that entry locally; a recipe cannot supply its own worker URL. The runtime downloads only the configured public Qwen 3.5 0.8B model and matching compiled WebGPU library when the host calls `load()`, either automatically after agent selection under the setup policy or through a manual Download control. The first download is approximately **453.2 MB**; HTTPS or localhost, Web Workers, WebGPU with `shader-f16` and sufficient GPU memory are required. The configured context is 4096 tokens, and the official model estimate is approximately 1.63 GB of GPU memory. Device support checks are conservative and cannot guarantee successful allocation on every GPU.
+Create a local worker entry that imports `WebWorkerMLCEngineHandler` from WebLLM and calls the kit's `attachBrowserWritingWorker(WebWorkerMLCEngineHandler)`, and bundle it locally; a recipe cannot supply its own worker URL. `load()` downloads only the configured public Qwen 3.5 0.8B model and its compiled WebGPU library, approximately **453.2 MB** the first time. HTTPS or localhost, Web Workers, WebGPU with `shader-f16` and approximately 1.63 GB of GPU memory are required. The context is 4096 tokens. Support checks are conservative and cannot guarantee successful allocation on every GPU.
 
 ```js
 import { createBrowserAgentRuntime } from './src/browser-writing-runtime.mjs';
@@ -584,7 +582,7 @@ import { attachBrowserWritingWorker } from './src/browser-writing-worker.mjs';
 attachBrowserWritingWorker(WebWorkerMLCEngineHandler);
 ```
 
-The five writing contracts are Cast Notes, Style Brief, Storyboard Builder, Prompt Branches and Story Seed. Briefs are limited to 2,000 characters in the browser, with a 2,048-token output budget. New storyboards start with three scenes for a quick draft. Longer storyboards can take several minutes on a compact model. Storyboards longer than three scenes are written scene by scene with preceding actions as continuity context, then the combined artifact is validated. A malformed or incomplete draft receives one bounded repair; failure is reported without substituting a canned document. `cancel()` terminates the active worker, and `unload()` releases the session. Model files are fetched and cached, while creative prompts and generated text remain in the browser. There is no server or Ollama fallback in this browser engine.
+The five writing contracts are Cast Notes, Style Brief, Storyboard Builder, Prompt Branches and Story Seed. Briefs are limited to 2,000 characters in the browser, with a 2,048-token output budget. New storyboards start with three scenes; longer ones are written scene by scene with preceding actions as context and can take several minutes. A malformed or incomplete draft receives one bounded repair; failure is reported without substituting a canned document. `cancel()` terminates the active worker, and `unload()` releases the session. Prompts and generated text remain in the browser, with no server or Ollama fallback.
 
 The model weights are pinned to Hugging Face commit `0ec138972555613c1d7812a821778ad0398c8790`; the compiled library is pinned to commit `025bcaf3780fa8254f5e5efd3bfea0a5397248f4`. Config, tokenizer files and compiled library use fixed integrity checks. WebLLM does not provide a per-shard integrity check for all weights, so the kit does not claim that guarantee. The WebLLM library and Qwen weights retain their upstream Apache-2.0 licenses; the kit's MIT license does not replace them.
 
@@ -608,7 +606,7 @@ console.log(draft.provider, draft.sections); // 'builtin'; plain untrusted text,
 
 `status()` reports `reason: 'api-unavailable'` (no built-in model in this browser, including every phone today), `'device-unsupported'` (the browser has the API but this machine cannot run the model) `'language-unsupported'`, or `'timeout'` when the browser does not answer within four seconds (seen in headless Chrome). Offer the WebLLM or Ollama backend in those cases; this runtime never falls back to a server. When the model still has to be downloaded, call `load()` from a click or key press: browsers refuse to start that download without a user gesture, and the runtime reports the refusal as `download-failed` with a message that says so. The download is several gigabytes, is handled by the browser and may continue after `cancel()`.
 
-`language` is the language of the brief and the writing as a BCP 47 tag; only its base is used (`ja` of `ja-JP`) and the default is `en`. Built-in models accept a short list of output languages that grows with browser releases, so the runtime asks the browser instead of keeping a list. Every draft runs in a fresh session whose system prompt is the task, with the writing schema as the Prompt API's `responseConstraint`, and the session is destroyed afterwards, so no earlier draft stays in the model's small context. Briefs are limited to 2,000 characters, and storyboards longer than three scenes are written scene by scene, as in the WebLLM runtime. `model` in the result is `browser-built-in`: the browser chooses the actual model and a host or recipe cannot. The SDK has not measured writing quality across browsers; treat it as a fast first backend and keep another one available.
+`language` is the language of the brief and the writing as a BCP 47 tag (default `en`); only its base is used, and the runtime asks the browser whether it is supported. Every draft runs in a fresh session with the writing schema as the Prompt API's `responseConstraint`, and the session is destroyed afterwards. Briefs are limited to 2,000 characters, and storyboards longer than three scenes are written scene by scene. `model` in the result is `browser-built-in`: the browser chooses the actual model and a host or recipe cannot. The SDK has not measured writing quality across browsers, so keep another backend available.
 
 ## Browser vision
 
@@ -668,9 +666,9 @@ refiner.dispose();
 
 How it works, in linear time for any window size:
 
-1. **Colour guided filter** (He, Sun & Tang). On a working grid of at most `maxSide` (512) pixels on the long side, every window fits alpha as a linear function of the photo's RGB, so the edge moves to where the colour changes. The averaged coefficients are then applied to the full-size photo (the "fast guided filter"), so the edge has full-resolution detail although the maths ran on the small grid. Box means use running sums, so the cost does not grow with `radius`.
-2. **Edge band.** The filter keeps the coarse mask's average, so a smeared ramp survives inside the edge. A smoothstep over `0.5 ± band` (0.3) makes it crisp again; `band: 0.5` keeps the filter's own ramp.
-3. **Foreground colour** (`apply` only, blur-fusion after Forte & Pitié). For partly transparent pixels, local foreground and background colour means weighted by alpha give `F = F̄ + α(I − αF̄ − (1 − α)B̄)`, which removes the old background's tint from hair and edges. `foreground: false` writes alpha only.
+1. **Colour guided filter** (He, Sun & Tang). On a working grid of at most `maxSide` (512) pixels, every window fits alpha as a linear function of the photo's RGB, so the edge moves to where the colour changes. The averaged coefficients are applied to the full-size photo.
+2. **Edge band.** A smoothstep over `0.5 ± band` (0.3) makes the smeared ramp crisp again; `band: 0.5` keeps the filter's own ramp.
+3. **Foreground colour** (`apply` only, blur-fusion after Forte & Pitié) removes the old background's tint from hair and edges. `foreground: false` writes alpha only.
 
 | Option | Default | Range | Effect |
 | --- | --- | --- | --- |
@@ -680,7 +678,7 @@ How it works, in linear time for any window size:
 | `maxSide` | 512 | 64–1024 | Working grid size; the result is always full size |
 | `foreground` | true | boolean | Clean edge colours in `apply` |
 
-On a synthetic portrait (a 1/6-resolution mask, 14 hair strands, a textured subject on an uneven background) the mean alpha error in a band around the head edge falls from 0.12 for the upscaled mask to under 0.03, and the old background's tint on edge pixels falls from about 64 to 9 levels of 255. A 1600 × 1200 photo takes about 0.3 s on a laptop CPU in Node. It is still a filter, not a matting model: it sharpens and cleans hair the mask partly covers, but strands the segmenter dropped entirely do not come back, and hair against a background of the same colour and see-through fabric stay hard.
+A 1600 × 1200 photo takes about 0.3 s on a laptop CPU in Node. It is a filter, not a matting model: strands the segmenter dropped entirely do not come back, and hair against a background of the same colour and see-through fabric stay hard.
 
 ## Interactive 3D scenes
 
@@ -711,7 +709,7 @@ The controller supports `update(settings)`, `demo('sculpture'|'product'|'archite
 
 `validateAgentGLB()` runs before the glTF loader. It accepts one static embedded scene up to 20 MiB with 300,000 visible vertices, 128 primitives and 256 nodes. It validates accessor storage, indices, finite coordinates and a usable visible scene. Up to eight embedded PNG/JPEG images share a 16-megapixel budget and a 4096-pixel side limit. External/data URLs, compressed decoders, instancing, skins, morph targets and animations are rejected. A failed or late import preserves the prior scene or releases its unused result.
 
-The renderer caps pixel density, renders manual previews only on change, and suspends turntable motion when hidden, offscreen or reduced motion is requested. Exports render the current camera immediately before PNG readback. The scene recipe contains settings and camera state; imported GLB geometry is not included. Keep the original model with it. `dispose()` releases geometry, material, textures, decoded bitmaps, environment/shadow targets, renderer and listeners. These ownership choices follow the [Three glTF loader's bitmap guidance](https://threejs.org/docs/pages/GLTFLoader.html); interaction uses [OrbitControls](https://threejs.org/docs/pages/OrbitControls.html).
+The renderer caps pixel density, renders manual previews only on change, and suspends turntable motion when hidden, offscreen or reduced motion is requested. The scene recipe contains settings and camera state, not imported GLB geometry: keep the original model with it. `dispose()` releases geometry, materials, textures, decoded bitmaps, render targets, the renderer and listeners.
 
 ### Gaussian splats
 
@@ -731,7 +729,7 @@ const smaller = new Blob([writeSplatFile(splats)]);     // 32 bytes a splat; a f
 
 Every number is checked before anything is drawn: at most 256 MB and 2,000,000 splats, a 16 KB PLY header with no list properties, finite positions within ±1,000,000 and the vertex element first. Errors say what to export instead. `splatBounds` returns the 2nd–98th percentile box, so a few stray floaters do not shrink the scene to a dot. `splatOrbitCamera` orbits that box; `up: '-y'` (the default) is the usual trainer convention, and yaw 0 then looks along +z like the capture camera. Use `'y'`, `'z'` or `'-z'` for other tools.
 
-`renderSplats` is a CPU preview for thumbnails, cards, poster frames and Node: it projects each splat's 3D covariance to a screen ellipse, sorts by depth in one 16-bit bucket pass and composites front to back, stopping per pixel once it is opaque. It returns how many splats it drew and skipped (behind the camera or invisible). It draws the base colour only; view-dependent colour (`harmonics` says how many coefficients a file carried) is dropped, and `.splat` files never carry it. For live orbiting at full resolution, hand the same file to a WebGL splat viewer.
+`renderSplats` is a CPU preview for thumbnails, cards, poster frames and Node: it projects each splat's 3D covariance to a screen ellipse, sorts by depth and composites front to back. It returns how many splats it drew and skipped. It draws the base colour only; view-dependent colour (`harmonics` says how many coefficients a file carried) is dropped.
 
 For a viewer with a yaw slider, read the file once and redraw from the prepared splats:
 
@@ -757,7 +755,7 @@ const result = await stage.importSplat(bytes, file.name, { spark, budget: 150_00
 stage.splatUp('z');                                              // which capture axis points up; the camera refits
 ```
 
-`importSplat` validates and budgets the bytes with `prepareSplatPreview` first (pass a preview you already made to skip the second read), so Spark only ever parses the compact `.splat` this package wrote: never the raw file, never a URL. The subject is turned upright (`up` defaults to `-y` for trainer captures and `y` for point clouds), scaled to the stage and stood on the floor from the floater-trimmed bounds. A `SparkRenderer` joins the scene once and its sort updates are folded into a single redraw, so the on-demand stage stays idle when nothing moves. Splats keep the light they were captured in, so lighting presets and material overrides do not apply. A newer import, a demo or `dispose()` cancels a pending import and frees its mesh, and a Spark failure leaves the previous subject in place. When the peer is missing, `importSplat` throws an install message. Catch it and keep the `drawSplatPreview` still as the fallback. A host that bundles Spark can pass it once as `Spark` in the runtime given to `createScene3DStageWithRuntime`. `configuration()` records the splat's `count`, `shown`, `format` and `up`; the splat data itself stays with the creator.
+`importSplat` validates and budgets the bytes with `prepareSplatPreview` first (pass a preview you already made to skip the second read), so Spark only ever parses the compact `.splat` this package wrote: never the raw file, never a URL. The subject is turned upright (`up` defaults to `-y` for trainer captures and `y` for point clouds), scaled to the stage and stood on the floor. Splats keep the light they were captured in, so lighting presets and material overrides do not apply. A newer import, a demo or `dispose()` cancels a pending import, and a Spark failure leaves the previous subject in place. When the peer is missing, `importSplat` throws an install message: catch it and keep the `drawSplatPreview` still. A host that bundles Spark can pass it once as `Spark` in the runtime given to `createScene3DStageWithRuntime`. `configuration()` records the splat's `count`, `shown`, `format` and `up`, not its data.
 
 ## Camera effects and face-driven avatars
 
@@ -795,11 +793,11 @@ The host's same-origin worker entry imports its pinned MediaPipe bundle and call
 
 `drawCameraSource` cover-crops, `drawCameraEffect` draws the selected filter and `drawFaceHalo` draws landmark-aligned graphics. `faceRigFromFrame`, `faceRigAt` and `createFaceRigSmoother` map bounded transform/blendshape data into an original procedural avatar. Mirroring is applied after inference. Live camera access needs HTTPS/localhost and explicit browser permission ([getUserMedia](https://developer.mozilla.org/en-US/docs/Web/API/MediaDevices/getUserMedia)). Face Landmarker calls are synchronous, so this implementation follows [Google's Web Worker recommendation](https://developers.google.com/edge/mediapipe/solutions/vision/face_landmarker/web_js).
 
-The public camera engines render canvases, not a finished recording container. A host can capture snapshots or use a browser-supported `MediaRecorder` on the canvas stream, enforce its recording duration/size limits and offer an explicit download. Studio's host limits recording to 30 seconds/32 MiB. It requests no microphone track for this feature. These effects are not identity face swaps, emotion detection or a guarantee of frame-rate on every device. Stop all camera tracks when the workspace closes or becomes hidden, including late permission responses; `createCameraLease` handles that late-response ownership.
+The camera engines render canvases, not a finished recording. A host can capture snapshots or run a browser-supported `MediaRecorder` on the canvas stream, with its own duration and size limits. No microphone track is requested. These effects are not identity face swaps, emotion detection or a guarantee of frame-rate on every device. Stop all camera tracks when the workspace closes or becomes hidden, including late permission responses, which `createCameraLease` handles.
 
 ### Landmark smoothing
 
-Raw face and pose landmarks jitter by a pixel or two at rest, and a fixed low-pass that hides the jitter also lags behind a fast turn. `landmark-filter` implements the [One-Euro filter](https://gery.casiez.net/1euro/) (Casiez, Roussel and Vogel, CHI 2012): its cutoff rises with the signal's speed, so values hold still at rest and follow quick moves. It runs anywhere, including Node, and has no dependencies.
+Raw face and pose landmarks jitter at rest, and a fixed low-pass lags behind fast turns. `landmark-filter` implements the [One-Euro filter](https://gery.casiez.net/1euro/) (Casiez, Roussel and Vogel, CHI 2012), whose cutoff rises with the signal's speed. It runs anywhere, including Node.
 
 ```js
 import { createOneEuroFilter, createOneEuroVectorFilter } from '@optimai/creative-agents/landmark-filter';
@@ -812,7 +810,7 @@ const pose = createOneEuroVectorFilter(33 * 3, { minCutoff: .8, beta: 2, stride:
 const smoothed = pose.filter(flatLandmarks, performance.now());
 ```
 
-`minCutoff` sets stillness at rest (lower is steadier), `beta` sets how quickly the cutoff opens with speed (higher lags less) and `dCutoff` smooths the speed estimate. With `stride`, components are grouped into points that adapt to their Euclidean speed, so a diagonal move is filtered like a straight one and a moving hand does not unlock a still shoulder. The first sample passes through unchanged. A repeated or earlier timestamp, or a non-finite value, holds the previous output. `reset()` starts over, for example after the subject changes.
+`minCutoff` sets stillness at rest (lower is steadier), `beta` how quickly the cutoff opens with speed (higher lags less) and `dCutoff` smooths the speed estimate. With `stride`, components are grouped into points that adapt to their Euclidean speed. The first sample passes through unchanged. A repeated or earlier timestamp, or a non-finite value, holds the previous output. `reset()` starts over, for example after the subject changes.
 
 `createFaceRigSmoother()` in `camera-runtime` applies this to a `FaceRig`. Head rotation (yaw, pitch, roll) adapts to its combined angular speed; each expression coefficient adapts on its own, so a blink closes fully without unlocking the jaw. Tune with `{ pose, expression }` over the `FACE_RIG_FILTER` defaults. The output stays within the range of its inputs. `smoothFaceRig(current, target, elapsedMs)`, a fixed 80 ms moving average, remains available.
 
@@ -842,17 +840,17 @@ console.log(document.title, document.summary, document.sections);
 // document.studioPrompt can be reviewed before a separate Studio handoff.
 ```
 
-The result contains a title, summary, sections with headings and body text, a reviewed Studio prompt, model name, provider and template ID. It is a written creative artifact rather than an image, animation or completed Studio project. Treat model output as plain untrusted text; do not evaluate it or render it as raw HTML. Run only one local model job at a time and let users stop it. Model size and hardware determine inference speed; the SDK does not promise a universal completion time.
+The result contains a title, summary, sections with headings and body text, a reviewed Studio prompt, model name, provider and template ID. Treat model output as plain untrusted text; do not evaluate it or render it as raw HTML. Run only one local model job at a time and let users stop it.
 
 Eligible installed models must support local completion and have a reported size of at most 8 GiB. Cloud and embedding-only models are excluded. The runtime checks eligibility before sending a generation request.
 
-Storyboard Builder generates a purpose, action, visual treatment, framing, dialogue and sound direction for every scene. Prompt Branches generates a shared premise, complete prompt and explanation of the difference for every alternative. The model writes these as separate structured fields; the SDK validates them and formats their public body text as labeled lines. Explicit art direction must remain in every scene or prompt, and branches retain a supported paired-cast premise. Scene and direction numbers are supplied by the SDK. These structural checks help preserve the brief; users should still review the creative result before production.
+Storyboard Builder writes a purpose, action, visual treatment, framing, dialogue and sound direction for every scene; Prompt Branches a shared premise, a complete prompt and an explanation of the difference for every alternative. The SDK validates these fields, numbers them and formats them as labeled lines. Explicit art direction must remain in every scene or prompt, and branches retain a supported paired-cast premise. Users should still review the result before production.
 
 ### Constrained writing output
 
 Every writing runtime decodes against the writing contract's JSON Schema, so a model can only emit what the schema admits: Ollama 0.5 and later receive it as `format` (llama.cpp grammar), WebLLM as `response_format.schema` (XGrammar) and the browser's built-in model as `responseConstraint`. Ollama older than 0.5 falls back to JSON mode, with the schema kept in the prompt, and the result says which happened in `decoding` (`'schema'` or `'json'`).
 
-`prepareCreativeAgentTask` returns two schemas. `task.schema` is the prompt-facing form (a plain `items` list, unchanged in shape). `task.decodingSchema` is what the decoder gets: Cast Notes, Style Brief and Story Seed have one `prefixItems` slot per fixed heading, so headings cannot be reordered, repeated or skipped. Every text maximum in both is fitted to the artifact budget, so the longest draft the schema admits still fits it (`task.fitsBudget`; 5% is kept for JSON escapes). A 12-scene storyboard now admits about 10,800 characters instead of about 20,000, with action lines of up to 165 characters instead of 350; short contracts keep their full lengths. Content checks the decoder cannot express, such as repeated sentences, the requested art direction and named subjects, still run in the validator, with the one repair.
+`prepareCreativeAgentTask` returns two schemas. `task.schema` is the prompt-facing form (a plain `items` list). `task.decodingSchema` is what the decoder gets: Cast Notes, Style Brief and Story Seed have one `prefixItems` slot per fixed heading, so headings cannot be reordered, repeated or skipped. Every text maximum is fitted to the artifact budget, so the longest draft the schema admits still fits it (`task.fitsBudget`). Checks the decoder cannot express, such as repeated sentences, the requested art direction and named subjects, still run in the validator, with the one repair.
 
 If a runtime refuses to compile the per-position schema (Ollama answers with a schema or grammar error; WebLLM or the built-in model throws before writing anything), the run retries once with `task.schema`. Other failures are not retried. The `writing-schema` subpath exposes the same pieces for your own backend:
 
@@ -904,13 +902,13 @@ clip.close();
 
 Depth maps are `{ width, height, data: Float32Array }` with 0 = far and 1 = near. They are relative (the model predicts disparity), not distances. `normalizeDepth` stretches any map to that range and `depthToPixels` draws it in grey.
 
-**The model is pinned and verified.** `DEPTH_MODEL` names one commit of `onnx-community/depth-anything-v2-small` with the byte size and SHA-256 of every weight file and the Git blob id of both config files. With `{ ort }`, the SDK downloads the weights itself through `createVerifiedModelCache`, checks them and hands the bytes to `ort.InferenceSession.create`; if WebGPU fails to start (for example a browser that has `navigator.gpu` but no adapter) it falls back once to WebAssembly with the q8 weights, unless you asked for `device: 'webgpu'`. Set `ort.env.wasm.wasmPaths` to where you serve ONNX Runtime's WASM files; bundlers cannot follow its dynamic WASM imports. With `{ transformers }`, `createDepthEstimator` installs `createVerifiedModelCache` as transformers.js's custom cache, so the SDK fetches the pinned files itself (no credentials, byte-capped), checks them before transformers.js sees a byte, and keeps verified copies in Cache Storage by hash. Weights from any other revision, or ONNX files that are not on the list, throw `unverified-model` instead of downloading. Other URLs go to the cache the host had set, so a host's other transformers.js models are unaffected. The estimator also turns off transformers.js's local-model lookup and its own browser cache. A host that builds its own pipeline can pass it as `{ pipeline }` instead; its results report `source: 'host'`.
+**The model is pinned and verified.** `DEPTH_MODEL` names one commit of `onnx-community/depth-anything-v2-small` with the byte size and SHA-256 of every weight file and the Git blob id of both config files. Any other revision or unlisted ONNX file throws `unverified-model` instead of downloading. With `{ ort }`, the SDK downloads and checks the weights through `createVerifiedModelCache` and hands the bytes to `ort.InferenceSession.create`; if WebGPU fails to start it falls back once to WebAssembly with the q8 weights, unless you asked for `device: 'webgpu'`. Set `ort.env.wasm.wasmPaths` to where you serve ONNX Runtime's WASM files; bundlers cannot follow its dynamic WASM imports. With `{ transformers }`, the same cache is installed as transformers.js's custom cache (no credentials, byte-capped, stored by hash); other URLs go to the cache the host had set. The estimator also turns off transformers.js's local-model lookup and its own browser cache. A host with its own pipeline can pass it as `{ pipeline }`; its results report `source: 'host'`.
 
 **Licenses and peers.** Depth Anything V2 Small is Apache-2.0. The Base, Large and Giant sizes are CC-BY-NC-4.0 (non-commercial) and are deliberately not offered. Prefer `npm install --save-exact onnxruntime-web@1.31.1` (MIT, no install script, no native packages; the browser needs one 29.5 MB WASM file). `@huggingface/transformers@4.3.2` (Apache-2.0) also works, but it installs `onnxruntime-node` (about 300 MB, with an install script) and `sharp` for its Node.js side. The SDK never imports either peer.
 
-**Measured.** In headless Chrome on a 10-core Mac with WebAssembly on one thread (no cross-origin isolation): the q8 weights downloaded and verified in 5.8 s, a stored copy was re-verified and loaded in 0.7 s, and one 1280×720 photo took 7.8 s to read (a 924×518 depth map). WebGPU was not available in that run.
+**Measured** in headless Chrome on a 10-core Mac with one-thread WebAssembly: 0.7 s to re-verify and load a stored copy, and 7.8 s to read one 1280×720 photo.
 
-**Limits.** The model sees at most 1024 px on the long side (`DEPTH_LIMITS.inputSide`) and the renderer works at the photo's own size up to 16 megapixels; in headless Chrome on a 10-core Mac a frame took about 20 ms at 640×384 and 50 ms at 1280×768 of CPU work, so preview at a smaller size and leave full size to export. A depth warp cannot see behind things: large camera moves smear the edges of uncovered areas, which is why the recipe strengths stay small.
+**Limits.** The model sees at most 1024 px on the long side (`DEPTH_LIMITS.inputSide`) and the renderer works at the photo's own size up to 16 megapixels. A frame took about 20 ms of CPU at 640×384 and 50 ms at 1280×768 on the same Mac, so preview small and leave full size to export. A depth warp cannot see behind things: large camera moves smear the edges of uncovered areas.
 
 ## Local asset search
 
@@ -935,7 +933,7 @@ const { results, unmatched } = index.search('the red car');
 // results: [{ id, name, score, matches: ['red'] }, …]; unmatched: ['car'] unless a name or tag says "car"
 ```
 
-**How it ranks.** Each color, tone and shape hint and each matched word scores 0–1 and the asset's score is their mean, so an asset that fits everything asked ranks first. A color counts from 1% of the picture and is full strength at 20%, so a small red car still counts. *no red* scores pictures with little or no red; *-garden* and *without garden* leave out every asset whose name, tags or caption has the word. A word that no asset has is reported in `unmatched` and does not lower anyone's score. An empty query lists every asset in the order added.
+**How it ranks.** Each color, tone and shape hint and each matched word scores 0–1 and the asset's score is their mean. A color counts from 1% of the picture and is full strength at 20%. *no red* scores pictures with little or no red; *-garden* and *without garden* leave out every asset whose name, tags or caption has the word. A word no asset has is reported in `unmatched` and lowers no score. An empty query lists every asset in the order added.
 
 **Embeddings.** The same index takes vectors from any image–text embedding model (CLIP-style: one vector per image, one per query). Name the model (`createAssetIndex({ model: 'name@revision' })`), add each image's `vector`, and search with the query's: `index.search('a cat asleep', { vector })`. Cosine similarity is blended with the hints (`vectorWeight`, default 0.7, or 0.4 for searches made only of look words), results gain `similarity`, and nothing is `unmatched`. Vectors are normalized and must all have one length. `toJSON()` stores them as base64 float32; `loadAssetIndex(saved, { model })` drops vectors made by any other model, so they are never compared with new ones, and those assets stay searchable by look and name.
 
@@ -966,11 +964,11 @@ const { results } = index.search(query, { vector: await embedder.embedText(query
 | Pictures | `siglipImageTensor` | Squashes to 224 × 224 and scales to −1…1 |
 | Scores | `siglipMatchChance` | SigLIP's own sigmoid match probability for a cosine, `sigmoid(117.33 × cosine − 12.93)` |
 
-**How meaning and looks combine.** Pass `calibrate: siglipMatchChance` to `search`. Each picture's match chance counts relative to the best one in the index, blended with the look and name hints (`vectorWeight`: 0.7 by default, 0.4 when every word is a color, tone or shape word, because those are measured exactly from the pixels). So the best match by meaning leads even when no picture is a strong match, and a hint such as *night* (dark) only reorders pictures that mean about the same. `similarity` on each result is the raw cosine; `siglipMatchChance(similarity)` is a 0–1 chance a UI can show.
+**How meaning and looks combine.** Pass `calibrate: siglipMatchChance` to `search`. Each picture's match chance counts relative to the best one in the index, blended with the look and name hints (`vectorWeight`: 0.7 by default, 0.4 when every word is a color, tone or shape word). `similarity` on each result is the raw cosine; `siglipMatchChance(similarity)` is a 0–1 chance a UI can show.
 
-**The weights are pinned and verified** by `createVerifiedModelCache`, exactly as for depth: other revisions or unlisted ONNX files never run, and verified copies are stored by hash in Cache Storage. If a half fails to start on WebGPU it moves once to WebAssembly with q8 weights, unless you asked for that half's `device: 'webgpu'`. `assetEmbedderPlan` refuses q8 on WebGPU: in ONNX Runtime Web 1.31.1 it returned the same vector for every picture. Calls queue one at a time across both halves, so a search typed while pictures are still being read waits a moment instead of failing: ONNX Runtime Web's WebGPU backend refuses overlapping runs of different sessions ("Session mismatch"). Errors are `AssetEmbedderError` with a stable `code`.
+**The weights are pinned and verified** by `createVerifiedModelCache`, exactly as for depth. If a half fails to start on WebGPU it moves once to WebAssembly with q8 weights, unless you asked for that half's `device: 'webgpu'`. `assetEmbedderPlan` refuses q8 on WebGPU, which returned the same vector for every picture in ONNX Runtime Web 1.31.1. Calls queue one at a time across both halves, because its WebGPU backend refuses overlapping runs of different sessions. Errors are `AssetEmbedderError` with a stable `code`.
 
-**Measured.** In headless Chrome on a 10-core Mac, 20 illustrated scenes indexed with their names hidden and 12 plain searches. The right picture came first for 12 of 12 with the default plan (pictures on WebGPU, 108 ms each; searches on one-thread WebAssembly, about 0.3 s each) and 12 of 12 on WebAssembly only (0.9 s per picture). First downloads: 13 s for the WebGPU image encoder, 32 s for the WebAssembly one and 21 s for the text encoder on that connection; stored copies were re-verified and started in about 0.4 s. The q4f16 text encoder found the right picture first only 8 of 12 times, which is why searches use q8. The tokenizer matched SentencePiece's own output on 514 of 514 test phrases.
+**Measured** in headless Chrome on a 10-core Mac, with 20 illustrated scenes and 12 plain searches: the right picture came first for 12 of 12. Pictures took 108 ms each on WebGPU (0.9 s on WebAssembly) and searches about 0.3 s.
 
 **License.** SigLIP's weights are Apache-2.0 (Google). The ONNX export repository states no licence of its own; credit Google's Apache-2.0 notice wherever you list third-party models.
 
@@ -991,13 +989,13 @@ OPTIMAI_OLLAMA_URL=http://127.0.0.1:11435 npm run run -- --agent style-brief --m
 
 Use `node scripts/run.mjs ...` or `npm --silent run run -- ...` when a program needs only JSON on stdout, without npm's command banner. Errors are structured JSON on stderr. Ctrl+C cancels the inference request. The run command does not download a model or write a generated artifact unless you intentionally redirect its output.
 
-The smoke command runs all five writing agents sequentially with public example text and their default settings. The runtime validates each artifact's structure, exact section count, required headings, bounded content and absence of repeated filler. The report includes each artifact and elapsed time. It stops with an error if an agent fails validation; it does not fabricate a successful result. `--report` writes only a specifically requested new JSON file and refuses to overwrite an existing file.
+The smoke command runs all five writing agents in turn with public example text and validates each artifact. It stops with an error if an agent fails; it does not fabricate a successful result. `--report` writes only a specifically requested new JSON file and refuses to overwrite an existing one.
 
 ```sh
 OPTIMAI_OLLAMA_URL=http://127.0.0.1:11435 npm run smoke -- --model qwen3.5:2b --report /absolute/path/to/new-agent-smoke-report.json
 ```
 
-`npm test` needs no Ollama installation or model. CLI and MCP integration tests start a controlled mock HTTP provider on an ephemeral literal-loopback port; they verify the real public SDK and subprocess commands without installing or invoking a model. A sandbox must permit that local listener for these integration tests.
+`npm test` needs no Ollama installation or model: the CLI and MCP tests start a mock HTTP provider on an ephemeral literal-loopback port, which a sandbox must permit.
 
 
 ## MCP

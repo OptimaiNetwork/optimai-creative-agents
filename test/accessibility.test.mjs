@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { AGENT_CATALOG } from '../src/index.mjs';
-import { ALT_TEXT_LIMIT, colorName, createFlashLimiter, createMotionPreference, describeAgentOutput, FLASH_LIMITS, frameLuminance, getAgentMotion, measureFlashes, MOTION_PREFERENCES, prefersReducedMotion, reducedMotionSettings } from '../src/accessibility.mjs';
+import { ALT_TEXT_LIMIT, colorName, createFlashLimiter, createMotionPreference, describeAgentOutput, describeMotionPreference, FLASH_LIMITS, frameLuminance, getAgentMotion, measureFlashes, MOTION_PREFERENCES, MOTION_STORAGE_KEY, prefersReducedMotion, reducedMotionSettings } from '../src/accessibility.mjs';
 import * as beats from '../src/beat-tracker.mjs';
 import { defaultAgent3DSettings, validateScene3DSettings } from '../src/scene-3d.mjs';
 import { defaultFrameSculptureSettings, validateFrameSculptureSettings } from '../src/frame-sculpture.mjs';
@@ -29,6 +29,51 @@ test('the motion preference follows the device, an in-app override wins, and cha
   }
   assert.equal(createMotionPreference({ scope: {} }).matches, false);
   assert.equal(createMotionPreference({ scope: { matchMedia() { throw new Error('blocked'); } }, preference: 'reduce' }).matches, true);
+});
+
+// Two tabs over one storage: a write in one tab fires `storage` in the other, as browsers do.
+function tabs(matches = false) {
+  const data = new Map(), open = [];
+  return { data, open(options = {}) {
+    const d = device(matches), hears = new Set();
+    const scope = { ...d.scope, addEventListener: (type, fn) => { assert.equal(type, 'storage'); hears.add(fn); }, removeEventListener: (type, fn) => hears.delete(fn) };
+    const tell = key => open.filter(tab => tab !== me).forEach(tab => tab.hears.forEach(fn => fn({ key })));
+    const storage = { getItem: key => data.get(key) ?? null, setItem(key, value) { data.set(key, value); tell(key); }, removeItem(key) { data.delete(key); tell(key); } };
+    const me = { d, hears }; open.push(me);
+    return Object.assign(me, { motion: createMotionPreference({ scope, storage, ...options }), clear() { data.clear(); tell(null); } });
+  } };
+}
+
+test('a saved motion choice survives a reload, follows other tabs and is dropped with the override', () => {
+  const browser = tabs(), a = browser.open(), b = browser.open(), changes = [];
+  b.motion.addEventListener('change', event => changes.push(event.matches));
+  assert.equal(browser.data.size, 0, 'nothing is written until someone chooses');
+  a.motion.set('reduce'); assert.equal(browser.data.get(MOTION_STORAGE_KEY), 'reduce');
+  assert.equal(b.motion.matches, true, 'the other tab follows'); assert.equal(browser.open().motion.preference, 'reduce', 'a reload keeps it');
+  a.motion.set('system'); assert.equal(browser.data.size, 0); assert.deepEqual(changes, [true, false]);
+  b.motion.set('full'); b.clear(); assert.equal(a.motion.preference, 'system', 'clearing the storage clears the choice');
+  // A host that starts calm still remembers a creator who follows the device, and ignores a damaged save.
+  const calm = tabs(), first = calm.open({ preference: 'reduce', storageKey: 'my-app' });
+  first.motion.set('system'); assert.equal(calm.data.get('my-app'), 'system'); assert.equal(calm.open({ preference: 'reduce', storageKey: 'my-app' }).motion.preference, 'system');
+  calm.data.set('my-app', '<script>'); assert.equal(calm.open({ preference: 'reduce', storageKey: 'my-app' }).motion.preference, 'reduce');
+  first.motion.dispose(); assert.equal(first.hears.size, 0); assert.equal(first.d.listeners.size, 0);
+  // Blocked or full storage: the switch still works for this page.
+  const blocked = () => { throw new Error('blocked'); }, motion = createMotionPreference({ scope: device().scope, storage: { getItem: blocked, setItem: blocked, removeItem: blocked } });
+  motion.set('reduce'); assert.equal(motion.matches, true); motion.set('system'); assert.equal(motion.matches, false);
+});
+
+test('a calm-motion switch flips what the creator sees, tells subscribers and explains itself', () => {
+  const d = device(true), motion = createMotionPreference({ scope: d.scope }); let told = 0;
+  const stop = motion.subscribe(() => { told += 1; });
+  assert.deepEqual(describeMotionPreference(motion), { calm: true, source: 'device', label: 'Calm motion', detail: 'On, because your device asks for less motion.' });
+  assert.equal(motion.toggle(), false); assert.equal(motion.preference, 'full'); assert.match(describeMotionPreference(motion).detail, /even though your device asks for less/);
+  assert.equal(motion.toggle(), true); assert.equal(motion.preference, 'system', 'agreeing with the device follows it again');
+  assert.equal(told, 2); motion.set('reduce'); assert.equal(told, 3, 'who decided changed even though the answer did not');
+  assert.equal(describeMotionPreference(motion).source, 'choice'); motion.set('reduce'); assert.equal(told, 3);
+  d.flip(false); assert.equal(told, 4); assert.equal(motion.matches, true); stop(); motion.toggle(); assert.equal(told, 4);
+  assert.equal(motion.preference, 'system'); assert.deepEqual(describeMotionPreference(motion), { calm: false, source: 'device', label: 'Calm motion', detail: 'Off, like your device.' });
+  assert.equal(describeMotionPreference().calm, false); assert.equal(describeMotionPreference({ preference: 'nonsense', system: true }).calm, true);
+  assert.ok(Object.isFrozen(describeMotionPreference(motion)));
 });
 
 test('every template says whether it moves, and reduced settings stay valid for strict validators', () => {

@@ -14,6 +14,8 @@ export { createFlashLimiter, prefersReducedMotion } from './beat-tracker.mjs';
 export const REDUCED_MOTION_QUERY = '(prefers-reduced-motion: reduce)';
 /** `system` follows the device; `reduce` and `full` are an in-app override. */
 export const MOTION_PREFERENCES = Object.freeze(['system', 'reduce', 'full']);
+/** Where `createMotionPreference` keeps the choice when it is given a `storage`. */
+export const MOTION_STORAGE_KEY = 'creative-agents.motion';
 export const FLASH_LIMITS = Object.freeze({ maxFlashesPerSecond: 3, luminanceChange: .1, darkerBelow: .8, windowMs: 1000, samples: 1_000_000, pixels: 65536 });
 export const ALT_TEXT_LIMIT = 300;
 
@@ -22,32 +24,63 @@ const preferenceOf = value => MOTION_PREFERENCES.includes(value) ? value : 'syst
 
 /**
  * A `MediaQueryList` look-alike for reduced motion: `matches`, `media` and
- * `change` events, plus `set('system' | 'reduce' | 'full')` for an in-app
- * toggle. Pass it as `motion` to the 3D and frame sculpture stages. Safe where
- * `matchMedia` is missing or throws.
+ * `change` events, plus `set('system' | 'reduce' | 'full')` and `toggle()` for
+ * an in-app switch. Pass it as `motion` to the 3D and frame sculpture stages.
+ * With `storage` (such as `localStorage`) the choice survives a reload and
+ * follows the creator's other tabs. Safe where `matchMedia` or the storage is
+ * missing, full or throws.
  */
-export function createMotionPreference({ preference = 'system', scope = globalThis } = {}) {
-  let mode = preferenceOf(preference), query = null;
+export function createMotionPreference({ preference = 'system', scope = globalThis, storage = null, storageKey = MOTION_STORAGE_KEY } = {}) {
+  const initial = preferenceOf(preference);
+  const saved = () => { try { const value = storage?.getItem(storageKey); return MOTION_PREFERENCES.includes(value) ? value : initial; } catch { return initial; } };
+  let mode = saved(), query = null;
   try { query = scope?.matchMedia?.(REDUCED_MOTION_QUERY) ?? null; } catch { query = null; }
-  const listeners = new Set();
+  const listeners = new Set(), subscribers = new Set();
   const compute = () => mode === 'reduce' || (mode === 'system' && !!query?.matches);
+  const each = (set, value) => [...set].forEach(listener => { try { listener(value); } catch { /* One listener cannot break the others. */ } });
   let current = compute();
   const notify = () => {
-    const next = compute(); if (next === current) return; current = next;
-    const event = Object.freeze({ type: 'change', matches: next, media: REDUCED_MOTION_QUERY });
-    [...listeners].forEach(listener => { try { listener(event); } catch { /* One listener cannot break the others. */ } });
+    const next = compute(), changed = next !== current; current = next;
+    if (changed) each(listeners, Object.freeze({ type: 'change', matches: next, media: REDUCED_MOTION_QUERY }));
   };
-  if (query?.addEventListener) query.addEventListener('change', notify); else query?.addListener?.(notify);
+  const deviceChanged = () => { notify(); each(subscribers); };
+  const choose = next => { if (next === mode) return; mode = next; notify(); each(subscribers); };
+  // Fires only in the other tabs; `key` is null when the whole storage was cleared.
+  const storageChanged = event => { if (event?.key == null || event.key === storageKey) choose(saved()); };
+  if (query?.addEventListener) query.addEventListener('change', deviceChanged); else query?.addListener?.(deviceChanged);
+  if (storage) scope?.addEventListener?.('storage', storageChanged);
+  const set = next => {
+    const value = preferenceOf(next);
+    // The host's own default is not a choice, so it is never written down.
+    try { if (value === initial) storage?.removeItem(storageKey); else storage?.setItem(storageKey, value); } catch { /* The choice still holds until the page closes. */ }
+    choose(value);
+  };
   return {
     media: REDUCED_MOTION_QUERY,
     get matches() { return current; },
     get preference() { return mode; },
     get system() { return !!query?.matches; },
-    set(next) { mode = preferenceOf(next); notify(); },
+    set,
+    /** Flips what the creator sees. Agreeing with the device goes back to following it, so an override never outlives its reason. */
+    toggle() { const next = !current; set(next === !!query?.matches ? 'system' : next ? 'reduce' : 'full'); return current; },
     addEventListener(type, listener) { if (type === 'change' && typeof listener === 'function') listeners.add(listener); },
     removeEventListener(type, listener) { if (type === 'change') listeners.delete(listener); },
-    dispose() { listeners.clear(); if (query?.removeEventListener) query.removeEventListener('change', notify); else query?.removeListener?.(notify); },
+    /** Called on every change of `matches`, `preference` or `system`; returns the unsubscribe. */
+    subscribe(listener) { if (typeof listener !== 'function') return () => {}; subscribers.add(listener); return () => { subscribers.delete(listener); }; },
+    dispose() {
+      listeners.clear(); subscribers.clear(); scope?.removeEventListener?.('storage', storageChanged);
+      if (query?.removeEventListener) query.removeEventListener('change', deviceChanged); else query?.removeListener?.(deviceChanged);
+    },
   };
+}
+
+/** Words for a calm-motion switch: whether it is on, who decided, and one line that says why. */
+export function describeMotionPreference({ preference = 'system', system = false } = {}) {
+  const mode = preferenceOf(preference), device = !!system, calm = mode === 'reduce' || (mode === 'system' && device);
+  const detail = mode === 'reduce' ? 'On. Previews and effects that move by themselves hold still.'
+    : mode === 'full' ? device ? 'Off. Motion plays even though your device asks for less.' : 'Off. Motion plays.'
+      : device ? 'On, because your device asks for less motion.' : 'Off, like your device.';
+  return Object.freeze({ calm, source: mode === 'system' ? 'device' : 'choice', label: 'Calm motion', detail });
 }
 
 const MOTION = Object.freeze({
