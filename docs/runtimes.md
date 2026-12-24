@@ -294,6 +294,25 @@ const hover = mixColors(color, '#ffffff', 0.2);                          // mixe
 | `pickAccentColor(palette)` | The swatch with the highest chroma × √weight, or null below `minChroma`. |
 | `analyzeImageColors(source, width, height, { region, count })` | Palette of an image, video frame or canvas (or a region of it) from a 64-pixel thumbnail; null when pixels cannot be read. |
 
+### Colour-vision check
+
+About 1 in 12 men and 1 in 200 women see colors differently, most often red against green. `color-vision` shows what a picture looks like then, and finds what stops working. It runs in Node and the browser:
+
+```js
+import { checkInkVision, checkPaletteDistinct, colorVisionFilter, describeColorVision, simulateColorVision } from '@optimai/creative-agents/color-vision';
+
+const view = simulateColorVision(imageData.data, { type: 'deutan' });              // new RGBA bytes; `out` writes in place
+const check = checkPaletteDistinct(['#d62728', '#2ca02c', '#1f2433']);
+check.collisions[0];                                                               // { type: 'deutan', a: 0, b: 1, colors, distance, normal }
+describeColorVision(check);                                                        // "#d62728 and #2ca02c look alike with red-green color blindness. …"
+matrix.setAttribute('values', colorVisionFilter('tritan'));                        // a live view: SVG <feColorMatrix>, no pixel reads
+```
+
+`type` is `protan` or `deutan` (red-green; deutan is the more common) or `tritan` (blue-yellow), and `severity` runs from 0 to 1 (the default). The matrices are the published ones of [Machado, Oliveira and Fernandes (2009)](https://www.inf.ufrgs.br/~oliveira/pubs_files/CVD_Simulation/CVD_Simulation.html), applied in linear RGB; keep an SVG filter on `linearRGB`. It is an approximation for design checks, not a diagnosis.
+
+- `checkPaletteDistinct(colors, { types, severity, minDistance })` lists pairs closer than `minDistance` (OKLab, default 0.05) under a type although they are further apart with full colour vision. Pairs that are close for everyone go in `alike`. Palette Pull returns it as `output.paletteVision`.
+- `checkInkVision(ink, surfaces, { minContrast, hueDistance })` lists the types under which a title that reads stops reading: it falls clearly below 3:1 (under 2.5:1), and hue no longer sets it apart. Deep red on black is one case. Poster Lab and Letter Pose return it as `output.inkVision` where pixels can be read. It never changes the ink.
+
 ### Balanced titles
 
 Poster Lab, Letter Pose and Title Frame use the fewest lines a title needs at the largest size that fits, with the words spread as evenly as possible. Hard line breaks are kept. A title shrinks before any word is split or, in Poster Lab and Letter Pose, any line is dropped. Tracking tightens from +0.01em at 16px to −0.02em at 128px and leading from 1.25 to 1.08. `output.lines` reports the lines as drawn.

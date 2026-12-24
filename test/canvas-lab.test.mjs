@@ -4,7 +4,7 @@ import { printPixels } from '../src/print.mjs';
 import { createHash } from 'node:crypto';
 import { AGENT_CATALOG } from '../src/index.mjs';
 import { CANVAS_LAB_AGENTS, canvasLabRecipeSettings, canvasLabRecipeValues, canvasLabSettings, createTransitionClip, runCanvasLab } from '../src/canvas-lab.mjs';
-import { contrastRatio, toOklch } from '../src/color.mjs';
+import { contrastRatio, toOklab, toOklch } from '../src/color.mjs';
 import { fitTitle } from '../src/typeset.mjs';
 import { planGlitch } from '../src/glitch.mjs';
 
@@ -253,12 +253,19 @@ test('poster and letter titles stay readable over bright images, take an image a
       const accent = await runCanvasLab('poster', [image()], { color: '#c6f87d', ink: 'image' });
       assert.ok(Math.abs(toOklch(accent.ink)[2] - toOklch('#2452c4')[2]) < 4, 'Image ink takes the photo’s blue.');
       assert.equal((await runCanvasLab('poster', [image()], { color: '#c6f87d', ink: 'exact' })).ink, '#c6f87d');
+      assert.deepEqual(readable.inkVision, { safe: true, lost: [] });
+      const lost = await runCanvasLab('letter', [image()], { color: '#ff4040', ink: 'exact' });
+      assert.equal(lost.ink, '#ff4040', 'The colour-vision check never changes the ink.');
+      assert.equal(lost.inkVision.safe, false, 'Red on a bright sky turns into a mid olive for red-green colour blindness.');
+      assert.ok(lost.inkVision.lost.every(entry => ['#ecf0f4', '#d6dee6'].some(sky => toOklab(sky).every((value, index) => Math.abs(value - toOklab(entry.surface)[index]) < .03))), 'It names the sky colour behind the title.');
       const blank = await runCanvasLab('poster', [], { color: '#c6f87d', ink: 'image' });
       assert.ok(Math.abs(toOklch(blank.ink)[2] - toOklch('#c6f87d')[2]) < 4, 'Without an image, image ink tunes the chosen color.');
     });
   } finally { if (previous === undefined) delete globalThis.OffscreenCanvas; else globalThis.OffscreenCanvas = previous; }
   await canvasHarness(async () => {
-    assert.equal((await runCanvasLab('poster', [], { color: '#abcdef' })).ink, '#abcdef', 'Without pixel reads the chosen color is drawn unchanged.');
+    const plain = await runCanvasLab('poster', [], { color: '#abcdef' });
+    assert.equal(plain.ink, '#abcdef', 'Without pixel reads the chosen color is drawn unchanged.');
+    assert.equal('inkVision' in plain, false, '…and nothing is claimed about colour vision.');
   });
 });
 test('poster and letter titles break into balanced lines with optical tracking and leading', async () => {
@@ -539,6 +546,7 @@ test('Palette Pull reads named swatches from the whole photo and draws a labelle
   assert.deepEqual(palette.colors.map(color => [color.hex, Math.round(color.weight * 100)]), [['#c0392b', 70], ['#2b6cb0', 30]]);
   assert.deepEqual(palette.colors.map(color => color.name), ['dark red', 'dark blue']);
   assert.equal(palette.roles.background, '#c0392b');
+  assert.deepEqual(output.paletteVision, { distinct: true, collisions: [], alike: [] });
   assert.equal(palette.roles.accent, '#c0392b');
   assert.ok(contrastRatio(palette.roles.text, palette.roles.background) >= 4.5);
   // The palette is read from a small thumbnail of the whole photo, not the card's crop.

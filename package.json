@@ -164,6 +164,11 @@
       "import": "./src/palette.mjs",
       "default": "./src/palette.mjs"
     },
+    "./color-vision": {
+      "types": "./src/color-vision.d.mts",
+      "import": "./src/color-vision.mjs",
+      "default": "./src/color-vision.mjs"
+    },
     "./asset-search": {
       "types": "./src/asset-search.d.mts",
       "import": "./src/asset-search.mjs",

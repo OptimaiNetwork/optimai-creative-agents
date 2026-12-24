@@ -1,6 +1,7 @@
 import { getToolOutputSize, LOCAL_IMAGE_LIMITS, runLocalTool } from './browser-runtime.mjs';
 import { AGENT_CATALOG, getAgentTemplate, validateRecipeValues } from './index.mjs';
 import { analyzeImageColors, pickAccentColor, pickLegibleColor } from './color.mjs';
+import { checkInkVision, checkPaletteDistinct } from './color-vision.mjs';
 import { PALETTE_LIMITS, PALETTE_ORDERS, PALETTE_SORTS, palettePixelSize, pullPalette } from './palette.mjs';
 import { analyzeImageFocus, focusCoverRect } from './smart-crop.mjs';
 import { chooseTitleInk, placeTextBlock, TEXT_POSITIONS } from './text-placement.mjs';
@@ -144,12 +145,13 @@ function lettering(ctx, settings, width, height) {
 // Large bold titles: WCAG AA for large text (3:1) over every colour that covers at least 5% of the title area,
 // keeping the chosen ink behind a scrim rather than greying it out.
 function inkColor(canvas, area, settings, image) {
-  if (settings.ink === 'exact') return { ink: settings.color, scrim: null };
   const surfaces = analyzeImageColors(canvas, canvas.width, canvas.height, { region: area, count: 4 })?.filter(surface => surface.weight >= .05);
   if (!surfaces?.length) return { ink: settings.color, scrim: null };
+  // `inkVision` says whether the title still reads with a colour vision deficiency; it never changes the ink.
+  if (settings.ink === 'exact') return { ink: settings.color, scrim: null, inkVision: checkInkVision(settings.color, surfaces) };
   const accent = settings.ink === 'image' && image ? pickAccentColor(analyzeImageColors(image, image.width, image.height) ?? []) : null;
-  const { ink, scrim } = chooseTitleInk(surfaces, { prefer: [accent, settings.color], minContrast: 3, scrim: settings.scrim === 'auto' });
-  return { ink, scrim };
+  const { ink, scrim, surfaces: behind } = chooseTitleInk(surfaces, { prefer: [accent, settings.color], minContrast: 3, scrim: settings.scrim === 'auto' });
+  return { ink, scrim, inkVision: checkInkVision(ink, behind) };
 }
 // Palette Pull's card: the photo on swatch-card paper, then one outlined, labelled swatch per color (so none hides in the paper).
 const PALETTE_PAPER = '#f3f0ea';
@@ -219,7 +221,7 @@ export async function runCanvasLab(operation, files = [], values = {}, options) 
   if (!Array.isArray(files) || files.length > maximum) throw new Error(`Choose up to ${maximum} images.`);
   if (!files.length && !['poster', 'letter'].includes(operation)) throw new Error('Add an image to start.');
   if (['blend', 'transition'].includes(operation) && files.length !== 2) throw new Error('Choose two images for this composition.');
-  const images = []; let canvas, source, thumb, film, ink, lines, placement, scrim, transition, strip, glitch, print, palette, pixelBackend;
+  const images = []; let canvas, source, thumb, film, ink, lines, placement, scrim, transition, strip, glitch, print, palette, pixelBackend, inkVision;
   try {
     await openImages(files, images, signal, report);
     // Keep each subject in frame; environments without pixel reads stay centred.
@@ -311,7 +313,7 @@ export async function runCanvasLab(operation, files = [], values = {}, options) 
       placement = { position: place.position, x: Math.round(place.x), y: Math.round(place.y), moved: place.moved };
       // The poster shade darkens toward the top when the title moved there, otherwise toward the bottom as before.
       if (operation === 'poster') { const top = place.moved && place.position === 'top'; const shade = ctx.createLinearGradient(0, top ? height * .75 : height * .25, 0, top ? 0 : height); shade.addColorStop(0, '#0000'); shade.addColorStop(1, '#000e'); ctx.fillStyle = shade; ctx.fillRect(0, 0, width, height); }
-      ({ ink, scrim } = inkColor(canvas, { x: place.x, y: place.y, width: span, height: type.height }, settings, images[0]));
+      ({ ink, scrim, inkVision } = inkColor(canvas, { x: place.x, y: place.y, width: span, height: type.height }, settings, images[0]));
       if (scrim) {
         const pad = type.lineHeight * .35, [r, g, b] = [1, 3, 5].map(index => parseInt(scrim.color.slice(index, index + 2), 16));
         // Only the blurred shadow of a panel drawn off the canvas lands on it, so the scrim has no hard edge.
@@ -328,7 +330,7 @@ export async function runCanvasLab(operation, files = [], values = {}, options) 
     abort(signal);
     if (blob.size > 20 * 1024 * 1024) throw new Error('The exported image is too large. Use a smaller composition.');
     report('ready');
-    return { blob, width, height, filename: `optimai-${operation}.png`, ...(ink ? { ink, lines, placement, scrim } : {}), ...(transition ? { transition, strip: strip ?? null } : {}), ...(glitch ? { glitch } : {}), ...(print ? { print } : {}), ...(pixelBackend ? { pixelBackend } : {}), ...(palette ? { palette } : {}) };
+    return { blob, width, height, filename: `optimai-${operation}.png`, ...(ink ? { ink, lines, placement, scrim } : {}), ...(inkVision ? { inkVision } : {}), ...(transition ? { transition, strip: strip ?? null } : {}), ...(glitch ? { glitch } : {}), ...(print ? { print } : {}), ...(pixelBackend ? { pixelBackend } : {}), ...(palette ? { palette, paletteVision: checkPaletteDistinct(palette.colors) } : {}) };
   } finally { images.forEach(image => image.close()); for (const value of [source, thumb, film, canvas]) if (value) value.width = value.height = 1; }
 }
 

@@ -23,6 +23,7 @@ import { exportCanvasVideo, probeVideoExport } from '@optimai/creative-agents/vi
 import { createTransitionClip } from '@optimai/creative-agents/canvas-lab';
 import { createMusicReactiveRenderer } from '@optimai/creative-agents/music-reactive';
 import { FRAME_SCULPTURE_TURNTABLE, type FrameSculptureController } from '@optimai/creative-agents/frame-sculpture';
+import { checkPaletteDistinct, describeColorVision, simulateColorVision, type ColorVisionType } from '@optimai/creative-agents/color-vision';
 import { paletteFiles, readAse, buildPalette, type Palette } from '@optimai/creative-agents/palette';
 import { createAssetIndex, loadAssetIndex, readImageFeatures, type AssetSearchResult } from '@optimai/creative-agents/asset-search';
 import { createAssetEmbedder, siglipMatchChance, assetEmbedderPlan, type AssetEmbedderOrt } from '@optimai/creative-agents/asset-embedder';
@@ -141,6 +142,11 @@ export async function swatches(photo: File, bytes: Uint8Array): Promise<Blob[]> 
   const imported: Palette = buildPalette(readAse(bytes).colors.map(color => color.hex), { sort: 'lightness' });
   // @ts-expect-error a palette exports css, json, ase or gpl only
   paletteFiles(imported, { formats: ['svg'] });
+  const view: ColorVisionType = 'deutan', seen: Uint8ClampedArray = simulateColorVision(new Uint8ClampedArray(4), { type: view });
+  // @ts-expect-error colour vision types are protan, deutan and tritan
+  simulateColorVision(seen, { type: 'red' });
+  const words: string = describeColorVision(checkPaletteDistinct((palette ?? imported).colors));
+  if (!words) return [];
   return paletteFiles(palette ?? imported).map(file => new Blob([file.data], { type: file.type }));
 }
 export function ollamaRequest(brief: string): { format: Record<string, unknown> | 'json'; fits: boolean } {

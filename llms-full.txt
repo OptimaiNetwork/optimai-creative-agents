@@ -309,6 +309,7 @@ import type { TextPosition, TextScrim, TitlePlacement } from './text-placement.m
 import type { GlitchEffect } from './glitch.mjs';
 import type { PrintDot, PrintLook, RisoInkPair } from './print.mjs';
 import type { GpuPixelProcessor } from './gpu-pixels.mjs';
+import type { InkVision, PaletteDistinct } from './color-vision.mjs';
 import type { Palette, PaletteSort } from './palette.mjs';
 import type { TransitionDirection, TransitionPace, TransitionStyle } from './transition.mjs';
 /** What Transition Lab drew; `requested` is set when a canvas without pixel reads fell back to a dissolve. */
@@ -329,7 +330,7 @@ export function canvasLabRecipeSettings(templateId: string, values?: Record<stri
 export function canvasLabRecipeValues(templateId: string, settings?: Record<string, unknown>): { values: Record<string, string | number>; extra: Record<string, string | number> };
 export function canvasLabSettings(operation: string, values?: Record<string, string | number>): { operation: string; title: string; color: string; layout: string; ratio: string; treatment: string; amount: number; mix: number; crop: 'smart' | 'center'; ink: 'readable' | 'image' | 'exact'; position: TextPosition; scrim: 'auto' | 'off'; transition: TransitionStyle; direction: TransitionDirection; pace: TransitionPace; effect: GlitchEffect; seed: number; look: PrintLook; inks: RisoInkPair; scale: number; sort: PaletteSort; count: number; frames: number; /** Print only, when not the default `#f4efe6`. */ paper?: string; /** Print only, when not 45. */ angle?: number; /** Print only, when not `round`. */ dot?: PrintDot; /** Print only, when not `natural`. */ register?: PrintRegister };
 /** The fourth argument is an AbortSignal or `{ signal, onProgress }`; progress stages are prepare → render → frame (transition strip) → export → ready. */
-export function runCanvasLab(operation: string, files?: File[], values?: Record<string, string | number>, options?: AbortSignal | { signal?: AbortSignal; onProgress?: (event: ProgressEvent) => void; /** A `createGpuPixelProcessor` result: Print Lab's riso, halftone, Bayer and blue-noise looks run on the graphics card. */ pixels?: GpuPixelProcessor | null }): Promise<{blob: Blob; width: number; height: number; filename: string; /** Title color actually drawn (poster and letter). */ ink?: string; /** Title lines as drawn (poster and letter). */ lines?: string[]; /** Where the title block was drawn (poster and letter). */ placement?: TitlePlacement; /** Scrim drawn behind the title, or null (poster and letter). */ scrim?: TextScrim | null; /** Transition drawn (transition only). */ transition?: DrawnTransition; /** Preview strip, or null when `frames` is 0 or pixels cannot be read (transition only). */ strip?: TransitionStrip | null; /** Glitch drawn, with the seed that reproduces it (glitch only). */ glitch?: DrawnGlitch; /** Print drawn, with the seed that reproduces its grain (print only). */ print?: DrawnPrint; /** Where the print ran when a pixel processor was passed: `webgpu`, or `cpu` for error diffusion and after a fallback (print only). */ pixelBackend?: 'webgpu' | 'cpu'; /** Named swatches and roles pulled from the whole photo; pass it to `paletteFiles` for CSS, JSON, ASE and GPL (palette only). */ palette?: Palette}>;
+export function runCanvasLab(operation: string, files?: File[], values?: Record<string, string | number>, options?: AbortSignal | { signal?: AbortSignal; onProgress?: (event: ProgressEvent) => void; /** A `createGpuPixelProcessor` result: Print Lab's riso, halftone, Bayer and blue-noise looks run on the graphics card. */ pixels?: GpuPixelProcessor | null }): Promise<{blob: Blob; width: number; height: number; filename: string; /** Title color actually drawn (poster and letter). */ ink?: string; /** Title lines as drawn (poster and letter). */ lines?: string[]; /** Where the title block was drawn (poster and letter). */ placement?: TitlePlacement; /** Scrim drawn behind the title, or null (poster and letter). */ scrim?: TextScrim | null; /** Whether the drawn title keeps reading with a colour vision deficiency; absent when pixels cannot be read (poster and letter). */ inkVision?: InkVision; /** Transition drawn (transition only). */ transition?: DrawnTransition; /** Preview strip, or null when `frames` is 0 or pixels cannot be read (transition only). */ strip?: TransitionStrip | null; /** Glitch drawn, with the seed that reproduces it (glitch only). */ glitch?: DrawnGlitch; /** Print drawn, with the seed that reproduces its grain (print only). */ print?: DrawnPrint; /** Where the print ran when a pixel processor was passed: `webgpu`, or `cpu` for error diffusion and after a fallback (print only). */ pixelBackend?: 'webgpu' | 'cpu'; /** Named swatches and roles pulled from the whole photo; pass it to `paletteFiles` for CSS, JSON, ASE and GPL (palette only). */ palette?: Palette; /** Swatches that fall together with a colour vision deficiency (palette only). */ paletteVision?: PaletteDistinct}>;
 /** A Transition Lab clip ready for frame-by-frame export. */
 export type TransitionClip = Readonly<{
   canvas: HTMLCanvasElement; width: number; height: number; seconds: number;
@@ -1371,6 +1372,53 @@ export declare function paletteAse(palette: Palette): Uint8Array<ArrayBuffer>;
 export declare function readAse(bytes: Uint8Array | ArrayBuffer): { name: string | null; colors: Array<{ name: string; hex: string }>; skipped: number };
 /** Every requested export as `{ format, filename, type, data }`; ASE data is bytes, the rest text. */
 export declare function paletteFiles(palette: Palette, options?: { formats?: readonly PaletteFormat[]; basename?: string; prefix?: string }): PaletteFile[];
+```
+
+### `@optimai/creative-agents/color-vision`
+
+Declared in `src/color-vision.d.mts`, implemented in `src/color-vision.mjs`.
+
+```ts
+import type { ColorInput } from './color.mjs';
+
+/** Red-weak (protan), green-weak (deutan, the most common) or blue-weak (tritan) colour vision. */
+export type ColorVisionType = 'protan' | 'deutan' | 'tritan';
+export type ColorVisionGroup = 'red-green' | 'blue-yellow';
+/** `severity` runs from 0 (full colour vision) to 1 (the default: the cone type is missing). */
+export type ColorVisionView = { type: ColorVisionType; severity?: number };
+/** Two colors that fall together under `type`; `distance` and `normal` are OKLab distances with and without it. */
+export type ColorCollision = { readonly type: ColorVisionType; readonly a: number; readonly b: number; readonly colors: readonly [string, string]; readonly distance: number; readonly normal: number };
+/** `collisions` need full colour vision to tell apart; `alike` pairs are close for everyone. */
+export type PaletteDistinct = { readonly distinct: boolean; readonly collisions: readonly ColorCollision[]; readonly alike: readonly { readonly a: number; readonly b: number; readonly colors: readonly [string, string]; readonly distance: number }[] };
+/** The worst surface per type under which a readable ink stops reading; both values are WCAG ratios. */
+export type InkVision = { readonly safe: boolean; readonly lost: readonly { readonly type: ColorVisionType; readonly surface: string; readonly contrast: number; readonly normal: number }[] };
+
+export declare const COLOR_VISION_TYPES: readonly ColorVisionType[];
+/** What each type confuses, for labels. */
+export declare const COLOR_VISION_GROUPS: Readonly<Record<ColorVisionType, ColorVisionGroup>>;
+export declare const COLOR_VISION_LIMITS: Readonly<{ maxColors: 32; maxSurfaces: 64; minDistance: 0.05; hueDistance: 0.2 }>;
+/** The Machado et al. (2009) matrix for linear RGB: nine numbers, row by row. */
+export declare function colorVisionMatrix(type: ColorVisionType, severity?: number): readonly number[];
+/** The same matrix as SVG `<feColorMatrix values>` text, for a live view in linear RGB. */
+export declare function colorVisionFilter(type: ColorVisionType, severity?: number): string;
+/** RGBA bytes as seen with this colour vision; writes into `out` (may be `pixels`) when given. */
+export declare function simulateColorVision(pixels: Uint8ClampedArray | Uint8Array, options: ColorVisionView & { out?: undefined }): Uint8ClampedArray<ArrayBuffer>;
+export declare function simulateColorVision<T extends Uint8ClampedArray | Uint8Array>(pixels: Uint8ClampedArray | Uint8Array, options: ColorVisionView & { out: T }): T;
+/** One color as seen with this colour vision, as `#rrggbb`. */
+export declare function simulateColor(color: ColorInput, options: ColorVisionView): string;
+/** Which of 1–32 colors can no longer be told apart (OKLab distance below `minDistance`, default 0.05). */
+export declare function checkPaletteDistinct(
+    colors: ReadonlyArray<ColorInput | { readonly color: ColorInput } | { readonly hex: string }>,
+    options?: { types?: readonly ColorVisionType[]; severity?: number; minDistance?: number },
+): PaletteDistinct;
+/** Whether an ink that reads over its surfaces keeps reading there under each type (it warns more than a sixth under `minContrast`). */
+export declare function checkInkVision(
+    ink: ColorInput,
+    surfaces: ColorInput | ReadonlyArray<ColorInput | { readonly color: ColorInput }>,
+    options?: { types?: readonly ColorVisionType[]; severity?: number; minContrast?: number; hueDistance?: number },
+): InkVision;
+/** One plain sentence for either result; `names` label the closest palette pair. */
+export declare function describeColorVision(result: PaletteDistinct | InkVision, options?: { names?: readonly string[] }): string;
 ```
 
 ### `@optimai/creative-agents/asset-search`
@@ -3655,6 +3703,25 @@ const hover = mixColors(color, '#ffffff', 0.2);                          // mixe
 | `pickAccentColor(palette)` | The swatch with the highest chroma × √weight, or null below `minChroma`. |
 | `analyzeImageColors(source, width, height, { region, count })` | Palette of an image, video frame or canvas (or a region of it) from a 64-pixel thumbnail; null when pixels cannot be read. |
 
+##### Colour-vision check
+
+About 1 in 12 men and 1 in 200 women see colors differently, most often red against green. `color-vision` shows what a picture looks like then, and finds what stops working. It runs in Node and the browser:
+
+```js
+import { checkInkVision, checkPaletteDistinct, colorVisionFilter, describeColorVision, simulateColorVision } from '@optimai/creative-agents/color-vision';
+
+const view = simulateColorVision(imageData.data, { type: 'deutan' });              // new RGBA bytes; `out` writes in place
+const check = checkPaletteDistinct(['#d62728', '#2ca02c', '#1f2433']);
+check.collisions[0];                                                               // { type: 'deutan', a: 0, b: 1, colors, distance, normal }
+describeColorVision(check);                                                        // "#d62728 and #2ca02c look alike with red-green color blindness. …"
+matrix.setAttribute('values', colorVisionFilter('tritan'));                        // a live view: SVG <feColorMatrix>, no pixel reads
+```
+
+`type` is `protan` or `deutan` (red-green; deutan is the more common) or `tritan` (blue-yellow), and `severity` runs from 0 to 1 (the default). The matrices are the published ones of [Machado, Oliveira and Fernandes (2009)](https://www.inf.ufrgs.br/~oliveira/pubs_files/CVD_Simulation/CVD_Simulation.html), applied in linear RGB; keep an SVG filter on `linearRGB`. It is an approximation for design checks, not a diagnosis.
+
+- `checkPaletteDistinct(colors, { types, severity, minDistance })` lists pairs closer than `minDistance` (OKLab, default 0.05) under a type although they are further apart with full colour vision. Pairs that are close for everyone go in `alike`. Palette Pull returns it as `output.paletteVision`.
+- `checkInkVision(ink, surfaces, { minContrast, hueDistance })` lists the types under which a title that reads stops reading: it falls clearly below 3:1 (under 2.5:1), and hue no longer sets it apart. Deep red on black is one case. Poster Lab and Letter Pose return it as `output.inkVision` where pixels can be read. It never changes the ink.
+
 ##### Balanced titles
 
 Poster Lab, Letter Pose and Title Frame use the fewest lines a title needs at the largest size that fits, with the words spread as evenly as possible. Hard line breaks are kept. A title shrinks before any word is split or, in Poster Lab and Letter Pose, any line is dropped. Tracking tightens from +0.01em at 16px to −0.02em at 128px and leading from 1.25 to 1.08. `output.lines` reports the lines as drawn.
@@ -4508,6 +4575,7 @@ A broader host can add these reviewed runtime adapters:
 | Transitions | `transition` → `composeTransition`, `resolveTransition`, `transitionProgress`, `transitionTimes`, `transitionClipTime`; `canvas-lab` → `createTransitionClip` | Wipe, iris, light-key, push and dissolve frames between two RGBA buffers with eased time and feathered edges; a Transition Lab video clip that holds each shot and draws any frame; Node and browser |
 | Glitch | `glitch` → `glitchPixels`, `planGlitch`, `randomGlitchSeed`, `mulberry32` | Seeded block, colour-trail and echo glitches on an RGBA buffer, identical bytes for the same seed; Node and browser |
 | Color palettes | `palette` → `pullPalette`, `buildPalette`, `paletteFiles`, `paletteCss`, `paletteJson`, `paletteAse`, `paletteGpl`, `readAse`, `colorName` | Named OKLCH swatches with background, text and accent roles from RGBA pixels or any swatch list; CSS custom properties, JSON, Adobe Swatch Exchange and GIMP palette files, and `.ase` import; Node and browser |
+| Colour-vision check | `color-vision` → `simulateColorVision`, `simulateColor`, `colorVisionFilter`, `colorVisionMatrix`, `checkPaletteDistinct`, `checkInkVision`, `describeColorVision` | A picture as seen with red-green or blue-yellow color blindness (pixels or an SVG filter), the palette pairs that fall together and titles that stop reading; Node and browser ([guide](docs/runtimes.md#colour-vision-check)) |
 | Print looks | `print` → `printPixels`, `resolvePrint`, `separateDuotone`, `bayerMatrix`, `blueNoiseMatrix`, `printScreen` | Riso duotone, halftone dots (any screen angle; round, ellipse or line dots) and Floyd–Steinberg, Bayer and blue-noise dithers on an RGBA buffer, on any paper colour with a chosen riso register; identical bytes for the same settings; Node and browser |
 | Typography | `typeset` → `fitTitle`, `breakLines`, `opticalSize`, `canvasMeasure`; `text-placement` → `placeTextBlock`, `chooseTitleInk`, `fitScrim`, `regionInterest` | Balanced or paragraph line breaks and optical tracking and leading for titles, against any measure function; title placement in the calmest region of a focus map and the lightest scrim that keeps an ink readable; Node and browser |
 | Browser vision | `vision-runtime` → `downloadVisionModel`, `runBrowserVision`, `openObjectSelect` | PNG and analysis, or tap-to-select masks; selected-agent setup policy, reviewed local worker and WASM assets |
