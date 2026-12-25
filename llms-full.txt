@@ -6,9 +6,9 @@ How to work with this SDK:
 
 - A recipe is a portable v1 JSON manifest: a reviewed template ID, approved setting values and a creative brief. It never carries code, model URLs or credentials.
 - Scaffold with `npm run create`, validate with `node scripts/verify.mjs path/to/agent.json`, and run `npm test` before proposing a change.
-- Import the public subpaths below; each module ships a `.d.mts` declaration beside it. Files without a subpath are internal. `npm run mcp` starts the local stdio MCP adapter.
-- Optional peers stay optional and pinned: `@mlc-ai/web-llm@0.2.85`, `@mediapipe/tasks-vision@1.1.0`, `three@0.186.1`, `mediabunny@1.62.1`, `@huggingface/transformers@4.3.2`, `onnxruntime-web@1.31.1`, `@sparkjsdev/spark@2.4.0`. Canvas, catalog, color, crop, verify and beat modules need none.
-- Selected media stays on the device. Media generation, accounts and billing belong to the host application, not this SDK.
+- Import the public subpaths below; each has a `.d.mts` declaration beside it. Other files are internal. `npm run mcp` starts the local stdio MCP adapter.
+- Optional peers are pinned: `@mlc-ai/web-llm@0.2.85`, `@mediapipe/tasks-vision@1.1.0`, `three@0.186.1`, `mediabunny@1.62.1`, `@huggingface/transformers@4.3.2`, `onnxruntime-web@1.31.1`, `@sparkjsdev/spark@2.4.0`. Canvas, catalog, color, crop, verify and beat modules need none.
+- Selected media stays on the device. Generation, accounts and billing belong to the host, not this SDK.
 
 ## Templates
 
@@ -305,6 +305,7 @@ Declared in `src/canvas-lab.d.mts`, implemented in `src/canvas-lab.mjs`.
 
 ```ts
 import type { ProgressEvent } from './progress.mjs';
+import type { SafeZone } from './safe-zone.mjs';
 import type { TextPosition, TextScrim, TitlePlacement } from './text-placement.mjs';
 import type { GlitchEffect } from './glitch.mjs';
 import type { PrintDot, PrintLook, RisoInkPair } from './print.mjs';
@@ -328,7 +329,7 @@ export const CANVAS_LAB_AGENTS: Readonly<Record<string, string>>;
 export function canvasLabRecipeSettings(templateId: string, values?: Record<string, string | number>): ReturnType<typeof canvasLabSettings>;
 /** Engine settings (a run record's, say) back to v1 recipe `values`, plus engine-only `extra` settings that differ from the template defaults. */
 export function canvasLabRecipeValues(templateId: string, settings?: Record<string, unknown>): { values: Record<string, string | number>; extra: Record<string, string | number> };
-export function canvasLabSettings(operation: string, values?: Record<string, string | number>): { operation: string; title: string; color: string; layout: string; ratio: string; treatment: string; amount: number; mix: number; crop: 'smart' | 'center'; ink: 'readable' | 'image' | 'exact'; position: TextPosition; scrim: 'auto' | 'off'; transition: TransitionStyle; direction: TransitionDirection; pace: TransitionPace; effect: GlitchEffect; seed: number; look: PrintLook; inks: RisoInkPair; scale: number; sort: PaletteSort; count: number; frames: number; /** Print only, when not the default `#f4efe6`. */ paper?: string; /** Print only, when not 45. */ angle?: number; /** Print only, when not `round`. */ dot?: PrintDot; /** Print only, when not `natural`. */ register?: PrintRegister };
+export function canvasLabSettings(operation: string, values?: Record<string, string | number>): { operation: string; title: string; color: string; layout: string; ratio: string; treatment: string; amount: number; mix: number; crop: 'smart' | 'center'; ink: 'readable' | 'image' | 'exact'; position: TextPosition; scrim: 'auto' | 'off'; /** Poster and letter only, when not `none`. */ safeZone?: SafeZone; transition: TransitionStyle; direction: TransitionDirection; pace: TransitionPace; effect: GlitchEffect; seed: number; look: PrintLook; inks: RisoInkPair; scale: number; sort: PaletteSort; count: number; frames: number; /** Print only, when not the default `#f4efe6`. */ paper?: string; /** Print only, when not 45. */ angle?: number; /** Print only, when not `round`. */ dot?: PrintDot; /** Print only, when not `natural`. */ register?: PrintRegister };
 /** The fourth argument is an AbortSignal or `{ signal, onProgress }`; progress stages are prepare → render → frame (transition strip) → export → ready. */
 export function runCanvasLab(operation: string, files?: File[], values?: Record<string, string | number>, options?: AbortSignal | { signal?: AbortSignal; onProgress?: (event: ProgressEvent) => void; /** A `createGpuPixelProcessor` result: Print Lab's riso, halftone, Bayer and blue-noise looks run on the graphics card. */ pixels?: GpuPixelProcessor | null }): Promise<{blob: Blob; width: number; height: number; filename: string; /** Title color actually drawn (poster and letter). */ ink?: string; /** Title lines as drawn (poster and letter). */ lines?: string[]; /** Where the title block was drawn (poster and letter). */ placement?: TitlePlacement; /** Scrim drawn behind the title, or null (poster and letter). */ scrim?: TextScrim | null; /** Whether the drawn title keeps reading with a colour vision deficiency; absent when pixels cannot be read (poster and letter). */ inkVision?: InkVision; /** Transition drawn (transition only). */ transition?: DrawnTransition; /** Preview strip, or null when `frames` is 0 or pixels cannot be read (transition only). */ strip?: TransitionStrip | null; /** Glitch drawn, with the seed that reproduces it (glitch only). */ glitch?: DrawnGlitch; /** Print drawn, with the seed that reproduces its grain (print only). */ print?: DrawnPrint; /** Where the print ran when a pixel processor was passed: `webgpu`, or `cpu` for error diffusion and after a fallback (print only). */ pixelBackend?: 'webgpu' | 'cpu'; /** Named swatches and roles pulled from the whole photo; pass it to `paletteFiles` for CSS, JSON, ASE and GPL (palette only). */ palette?: Palette; /** Swatches that fall together with a colour vision deficiency (palette only). */ paletteVision?: PaletteDistinct}>;
 /** A Transition Lab clip ready for frame-by-frame export. */
@@ -1156,7 +1157,7 @@ import type { FocusMap } from './smart-crop.mjs';
 /** `auto` moves a title to the calmest region; the others are fixed. */
 export type TextPosition = 'auto' | 'top' | 'center' | 'bottom';
 export declare const TEXT_POSITIONS: readonly TextPosition[];
-export declare const PLACEMENT_LIMITS: Readonly<{ maxSteps: 33; maxOpacity: 0.85 }>;
+export declare const PLACEMENT_LIMITS: Readonly<{ maxSteps: 33; maxOpacity: 0.85; maxAvoid: 16 }>;
 
 export type Size = { width: number; height: number };
 export type Rect = { x: number; y: number; width: number; height: number };
@@ -1169,9 +1170,11 @@ export type TextPlacement = Rect & {
   homeInterest: number;
   /** True when the block left its home spot. */
   moved: boolean;
+  /** Only with `avoid`: true when the block touches none of the rectangles. */
+  clear?: boolean;
 };
 /** Where an engine drew a title block, in output pixels, as reported by Poster Lab, Letter Pose and Title Frame. */
-export type TitlePlacement = { position: 'top' | 'center' | 'bottom'; x: number; y: number; moved: boolean };
+export type TitlePlacement = { position: 'top' | 'center' | 'bottom'; x: number; y: number; width: number; height: number; moved: boolean };
 /** A scrim behind a title: a solid color at an opacity, drawn with `source-over`. */
 export type TextScrim = { color: string; opacity: number };
 export type FittedScrim = TextScrim & {
@@ -1189,12 +1192,15 @@ export declare function regionInterest(focus: FocusMap, region: Rect, canvas: Si
  * Where to put a title block: the calmest spot inside `bounds` for `auto`, or a fixed `top`, `center` or `bottom`.
  * `home` ({ x, y }, 0–1 across the free space, default bottom-left) is the usual spot; `homeBias` (default 0.25)
  * is the cost of moving all the way across in units of average interest; the block moves only when at least `minGain`
- * (default 0.25) calmer. A missing or flat focus map stays home.
+ * (default 0.25) calmer. A missing or flat focus map stays home. `avoid` lists rectangles the block must not touch;
+ * it outranks interest and applies to fixed positions too.
  */
 export declare function placeTextBlock(
   focus: FocusMap | null,
-  options: { canvas: Size; block: Size; bounds?: Rect; position?: TextPosition; home?: { x?: number; y?: number }; homeBias?: number; minGain?: number; columns?: number; rows?: number; breathing?: number },
+  options: { canvas: Size; block: Size; bounds?: Rect; position?: TextPosition; home?: { x?: number; y?: number }; homeBias?: number; minGain?: number; columns?: number; rows?: number; breathing?: number; avoid?: Rect[] },
 ): TextPlacement;
+/** A rectangle in whole pixels; `inward` never rounds it outward. */
+export declare function pixelBox(rect: Rect, inward?: boolean): Rect;
 /** The lightest scrim (black behind light ink, white behind dark ink) that lifts `ink` to `minContrast` (default 3), or null when it already passes. */
 export declare function fitScrim(backgrounds: Background | Background[], ink: string, options?: { minContrast?: number; minOpacity?: number; maxOpacity?: number; color?: string }): FittedScrim | null;
 /**
@@ -1372,6 +1378,36 @@ export declare function paletteAse(palette: Palette): Uint8Array<ArrayBuffer>;
 export declare function readAse(bytes: Uint8Array | ArrayBuffer): { name: string | null; colors: Array<{ name: string; hex: string }>; skipped: number };
 /** Every requested export as `{ format, filename, type, data }`; ASE data is bytes, the rest text. */
 export declare function paletteFiles(palette: Palette, options?: { formats?: readonly PaletteFormat[]; basename?: string; prefix?: string }): PaletteFile[];
+```
+
+### `@optimai/creative-agents/safe-zone`
+
+Declared in `src/safe-zone.d.mts`, implemented in `src/safe-zone.mjs`.
+
+```ts
+export type SafeZonePreset = 'vertical' | 'story' | 'square';
+/** The engine-only `safeZone` setting of Poster Lab, Letter Pose and Title Frame. */
+export type SafeZone = 'none' | SafeZonePreset;
+/** Fractions (0–1) of a picture. */
+export type SafeZoneRect = { x: number; y: number; width: number; height: number };
+export type SafeZoneOverlay = SafeZoneRect & { id: string; label: string };
+type Frame = { width: number; height: number };
+/** Cautious approximations of where apps draw over a picture, on the preset's own screen; not any platform's specification. */
+export declare const SAFE_ZONE_PRESETS: Readonly<Record<SafeZonePreset, Readonly<{
+  title: string; place: string; frame: Readonly<Frame>;
+  /** How another shape is shown: letterboxed (`contain`) or cropped to the middle (`cover`). */
+  fit: 'contain' | 'cover';
+  zone: Readonly<SafeZoneRect>; overlays: readonly Readonly<SafeZoneOverlay>[]; approximate: true;
+}>>>;
+export declare const SAFE_ZONES: readonly SafeZone[];
+/** The part of a picture that stays clear; `frame` is the picture's size (default: the preset's own shape). */
+export declare function safeZoneRect(name: SafeZonePreset, frame?: Frame): SafeZoneRect;
+/** Layout bounds in canvas pixels cut down to the clear part of a canvas; `none` leaves them alone. */
+export declare function safeZoneBounds(name: SafeZone, size: Frame, bounds: SafeZoneRect): SafeZoneRect;
+/** What the app draws over, or crops from, a picture. */
+export declare function safeZoneOverlays(name: SafeZonePreset, frame?: Frame): SafeZoneOverlay[];
+/** One sentence: what `boxes` would sit under, or that they stay clear. `subject` defaults to "The title". */
+export declare function describeSafeZone(name: SafeZonePreset, boxes: SafeZoneRect[], options?: { frame?: Frame; subject?: string }): string;
 ```
 
 ### `@optimai/creative-agents/color-vision`
@@ -3047,6 +3083,7 @@ export declare function exportCanvasVideo(options: CanvasVideoOptions & {
 Declared in `src/verify.d.mts`, implemented in `src/verify.mjs`.
 
 ```ts
+import type { SafeZonePreset } from './safe-zone.mjs';
 export declare const VERIFY_LIMITS: Readonly<{ maxPixels: 262144; maxBoxes: 64; maxEvents: 4096; maxPalette: 32 }>;
 
 /** An sRGB color as `[r, g, b]`, each 0–255. */
@@ -3091,8 +3128,8 @@ export declare function checkTextContrast(
 export declare function checkTextSize(heightPx: number, options?: { minPx?: number }): CheckResult;
 /** Share of visual interest left uncovered by text boxes (1 minus the covered share). */
 export declare function checkTextOverlap(focus: FocusMap, boxes: Box[], options?: { maxShare?: number }): CheckResult;
-/** Smallest signed margin of any box to the safe zone's edges. */
-export declare function checkSafeZone(boxes: Box[], options?: { zone?: Box }): CheckResult;
+/** Smallest signed margin of any box to the safe zone's edges: a 5% inset, your own `zone`, or a `preset` for a picture of size `frame`. */
+export declare function checkSafeZone(boxes: Box[], options?: { zone?: Box; preset?: undefined; frame?: undefined } | { zone?: undefined; preset: SafeZonePreset; frame?: { width: number; height: number } }): CheckResult;
 /** 1 minus the relative aspect error of a delivered size. */
 export declare function checkAspect(width: number, height: number, aspect: number, options?: { tolerance?: number }): CheckResult;
 /** Signed margin of a duration to `[min, max]`, in seconds. */
@@ -3746,7 +3783,7 @@ Poster Lab and Letter Pose use `position: 'auto'` by default: the title goes to 
 
 Title Frame keeps its `position` field (`bottom` by default) and also accepts `position: 'auto'`.
 
-A scrim is drawn only when the ink still fails 3:1 contrast and a small lightness move would not fix it: a soft rounded panel, black behind light ink and white behind dark, at the lowest opacity (15–60%) that passes. If that falls short, the ink also moves. `output.placement` (`{ position, x, y, moved }`) and `output.scrim` (`{ color, opacity }` or null) report what was drawn; `scrim: 'off'` and `ink: 'exact'` turn this off.
+A scrim is drawn only when the ink still fails 3:1 contrast and a small lightness move would not fix it: a soft rounded panel, black behind light ink and white behind dark, at the lowest opacity (15–60%) that passes. If that falls short, the ink also moves. `output.placement` (`{ position, x, y, width, height, moved }`) and `output.scrim` (`{ color, opacity }` or null) report what was drawn; `scrim: 'off'` and `ink: 'exact'` turn this off.
 
 The placement steps are a public module that runs in Node and the browser:
 
@@ -3760,6 +3797,21 @@ const { ink, scrim } = chooseTitleInk(backgroundsUnder(place), { prefer: ['#ffff
 ```
 
 `placeTextBlock` also takes `homeBias` (default 0.25, in units of average interest), `minGain` (default 0.25), `columns`, `rows` (at most 33 each) and `breathing` (pixels, default 4% of the shorter side), and returns `interest` and `homeInterest` so you can explain a move. `regionInterest(focus, rect, canvas)` scores any rectangle, and `fitScrim(backgrounds, ink, { minContrast, minOpacity, maxOpacity, color })` returns the lightest scrim on its own, with the backgrounds as seen through it.
+
+##### Safe zones
+
+Social apps draw buttons and captions over a post. `safe-zone` holds three presets: `vertical` (a video feed with a caption band and side buttons), `story` and `square` (a feed whose grid crops to the middle). They are cautious approximations, not any platform's specification, and app layouts change, so check a real upload.
+
+```js
+import { describeSafeZone, safeZoneOverlays, safeZoneRect } from '@optimai/creative-agents/safe-zone';
+
+const frame = { width: 1200, height: 1500 };
+safeZoneRect('vertical', frame);       // the clear part, as fractions of the picture
+safeZoneOverlays('vertical', frame);   // [{ id: 'rail', label: 'side buttons', x, y, width, height }, …]
+describeSafeZone('vertical', [{ x: .1, y: .75, width: .6, height: .1 }], { frame });
+```
+
+A picture of another shape is letterboxed on a vertical screen, or cropped to the middle in a square feed, before it is measured. Poster Lab, Letter Pose and Title Frame accept the engine-only setting `safeZone` (`none` by default, or a preset) and fit the title inside the clear part at every `position`. To keep a title off your own logo, pass `placeTextBlock` up to 16 `avoid` rectangles in canvas pixels: the block takes the nearest clear spot, or the calmest one with `auto`, and reports `clear`.
 
 ##### Still transitions
 
@@ -3889,7 +3941,7 @@ Before paying a model to judge a draft, an agent can reject the obviously broken
 | `checkTextContrast` | The 5th-percentile WCAG contrast of known-color text over the pixels behind it reaches `minRatio` (4.5 by default; 3 for large text). A low percentile, not the mean, so a busy background cannot hide. |
 | `checkTextSize` | Rendered text is at least `minPx` tall. |
 | `checkTextOverlap` | Text boxes cover at most `maxShare` of the image's visual interest, measured on the focus map above. |
-| `checkSafeZone`, `checkAspect`, `checkDuration`, `checkCount` | Boxes stay inside the safe zone; the delivered size, duration and detector count are within bounds. |
+| `checkSafeZone`, `checkAspect`, `checkDuration`, `checkCount` | Boxes stay inside the safe zone (a 5% inset, your `zone`, or a [preset](docs/runtimes.md#safe-zones) with the picture's `frame`); the delivered size, duration and detector count are within bounds. |
 | `checkPalette` | Enough opaque pixels are within `maxDeltaE` of a brand color in OKLab. |
 | `checkCutAlignment` | Enough edit cuts land within `tolerance` seconds of a beat, from any beat tracker. |
 
@@ -4578,6 +4630,7 @@ A broader host can add these reviewed runtime adapters:
 | Colour-vision check | `color-vision` → `simulateColorVision`, `simulateColor`, `colorVisionFilter`, `colorVisionMatrix`, `checkPaletteDistinct`, `checkInkVision`, `describeColorVision` | A picture as seen with red-green or blue-yellow color blindness (pixels or an SVG filter), the palette pairs that fall together and titles that stop reading; Node and browser ([guide](docs/runtimes.md#colour-vision-check)) |
 | Print looks | `print` → `printPixels`, `resolvePrint`, `separateDuotone`, `bayerMatrix`, `blueNoiseMatrix`, `printScreen` | Riso duotone, halftone dots (any screen angle; round, ellipse or line dots) and Floyd–Steinberg, Bayer and blue-noise dithers on an RGBA buffer, on any paper colour with a chosen riso register; identical bytes for the same settings; Node and browser |
 | Typography | `typeset` → `fitTitle`, `breakLines`, `opticalSize`, `canvasMeasure`; `text-placement` → `placeTextBlock`, `chooseTitleInk`, `fitScrim`, `regionInterest` | Balanced or paragraph line breaks and optical tracking and leading for titles, against any measure function; title placement in the calmest region of a focus map and the lightest scrim that keeps an ink readable; Node and browser |
+| Safe zones | `safe-zone` → `safeZoneRect`, `safeZoneOverlays`, `safeZoneBounds`, `describeSafeZone` | Where social apps draw over a picture of any shape, as approximate presets, and whether a title stays clear; Node and browser ([guide](docs/runtimes.md#safe-zones)) |
 | Browser vision | `vision-runtime` → `downloadVisionModel`, `runBrowserVision`, `openObjectSelect` | PNG and analysis, or tap-to-select masks; selected-agent setup policy, reviewed local worker and WASM assets |
 | Browser writing | `browser-writing-runtime` → `createBrowserAgentRuntime` | Validated written artifact; selected-agent setup policy, supported WebGPU device and local worker |
 | 3D scene | `scene-3d` → `scene3DRecipeSettings`; `scene-3d-runtime` → `createScene3DStage`, `importSplat`, `splatUp`, `loadSplatRuntime` | Procedural/local GLB WebGL stage, live Gaussian splats on the optional `@sparkjsdev/spark@2.4.0` peer, PNG and scene recipe; optional reviewed Three peer |

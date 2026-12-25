@@ -337,7 +337,7 @@ Poster Lab and Letter Pose use `position: 'auto'` by default: the title goes to 
 
 Title Frame keeps its `position` field (`bottom` by default) and also accepts `position: 'auto'`.
 
-A scrim is drawn only when the ink still fails 3:1 contrast and a small lightness move would not fix it: a soft rounded panel, black behind light ink and white behind dark, at the lowest opacity (15–60%) that passes. If that falls short, the ink also moves. `output.placement` (`{ position, x, y, moved }`) and `output.scrim` (`{ color, opacity }` or null) report what was drawn; `scrim: 'off'` and `ink: 'exact'` turn this off.
+A scrim is drawn only when the ink still fails 3:1 contrast and a small lightness move would not fix it: a soft rounded panel, black behind light ink and white behind dark, at the lowest opacity (15–60%) that passes. If that falls short, the ink also moves. `output.placement` (`{ position, x, y, width, height, moved }`) and `output.scrim` (`{ color, opacity }` or null) report what was drawn; `scrim: 'off'` and `ink: 'exact'` turn this off.
 
 The placement steps are a public module that runs in Node and the browser:
 
@@ -351,6 +351,21 @@ const { ink, scrim } = chooseTitleInk(backgroundsUnder(place), { prefer: ['#ffff
 ```
 
 `placeTextBlock` also takes `homeBias` (default 0.25, in units of average interest), `minGain` (default 0.25), `columns`, `rows` (at most 33 each) and `breathing` (pixels, default 4% of the shorter side), and returns `interest` and `homeInterest` so you can explain a move. `regionInterest(focus, rect, canvas)` scores any rectangle, and `fitScrim(backgrounds, ink, { minContrast, minOpacity, maxOpacity, color })` returns the lightest scrim on its own, with the backgrounds as seen through it.
+
+### Safe zones
+
+Social apps draw buttons and captions over a post. `safe-zone` holds three presets: `vertical` (a video feed with a caption band and side buttons), `story` and `square` (a feed whose grid crops to the middle). They are cautious approximations, not any platform's specification, and app layouts change, so check a real upload.
+
+```js
+import { describeSafeZone, safeZoneOverlays, safeZoneRect } from '@optimai/creative-agents/safe-zone';
+
+const frame = { width: 1200, height: 1500 };
+safeZoneRect('vertical', frame);       // the clear part, as fractions of the picture
+safeZoneOverlays('vertical', frame);   // [{ id: 'rail', label: 'side buttons', x, y, width, height }, …]
+describeSafeZone('vertical', [{ x: .1, y: .75, width: .6, height: .1 }], { frame });
+```
+
+A picture of another shape is letterboxed on a vertical screen, or cropped to the middle in a square feed, before it is measured. Poster Lab, Letter Pose and Title Frame accept the engine-only setting `safeZone` (`none` by default, or a preset) and fit the title inside the clear part at every `position`. To keep a title off your own logo, pass `placeTextBlock` up to 16 `avoid` rectangles in canvas pixels: the block takes the nearest clear spot, or the calmest one with `auto`, and reports `clear`.
 
 ### Still transitions
 
@@ -480,7 +495,7 @@ Before paying a model to judge a draft, an agent can reject the obviously broken
 | `checkTextContrast` | The 5th-percentile WCAG contrast of known-color text over the pixels behind it reaches `minRatio` (4.5 by default; 3 for large text). A low percentile, not the mean, so a busy background cannot hide. |
 | `checkTextSize` | Rendered text is at least `minPx` tall. |
 | `checkTextOverlap` | Text boxes cover at most `maxShare` of the image's visual interest, measured on the focus map above. |
-| `checkSafeZone`, `checkAspect`, `checkDuration`, `checkCount` | Boxes stay inside the safe zone; the delivered size, duration and detector count are within bounds. |
+| `checkSafeZone`, `checkAspect`, `checkDuration`, `checkCount` | Boxes stay inside the safe zone (a 5% inset, your `zone`, or a [preset](#safe-zones) with the picture's `frame`); the delivered size, duration and detector count are within bounds. |
 | `checkPalette` | Enough opaque pixels are within `maxDeltaE` of a brand color in OKLab. |
 | `checkCutAlignment` | Enough edit cuts land within `tolerance` seconds of a beat, from any beat tracker. |
 

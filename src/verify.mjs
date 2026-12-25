@@ -12,6 +12,7 @@
  *
  * Boxes are fractions of the frame: `{ x, y, width, height }`, each 0–1.
  */
+import { safeZoneRect } from './safe-zone.mjs';
 import { SMART_CROP_LIMITS } from './smart-crop.mjs';
 
 export const VERIFY_LIMITS = Object.freeze({ maxPixels: SMART_CROP_LIMITS.maxMapPixels, maxBoxes: 64, maxEvents: 4_096, maxPalette: 32 });
@@ -153,16 +154,21 @@ export function checkTextOverlap(focus, boxes, { maxShare = 0.15 } = {}) {
 /**
  * Every box inside a safe zone (default: a 5% inset on each side). The score is
  * the smallest signed margin to the zone's edges, as a fraction of the frame;
- * negative means a box crosses the edge.
+ * negative means a box crosses the edge. Pass your own `zone`, or a `preset`
+ * from `safe-zone` with the picture's `frame` ({ width, height }).
  */
-export function checkSafeZone(boxes, { zone = { x: 0.05, y: 0.05, width: 0.9, height: 0.9 } } = {}) {
+export function checkSafeZone(boxes, { zone, preset, frame } = {}) {
   const started = now();
+  if (zone && preset) throw new TypeError('Pass a zone or a preset, not both.');
+  zone ??= preset ? safeZoneRect(preset, frame) : { x: 0.05, y: 0.05, width: 0.9, height: 0.9 };
   checkBoxes(boxes); checkBox(zone);
   let score = Infinity;
   for (const box of boxes) {
     score = Math.min(score, box.x - zone.x, box.y - zone.y, zone.x + zone.width - (box.x + box.width), zone.y + zone.height - (box.y + box.height));
   }
   if (!boxes.length) score = 1;
+  // A box flush with the edge is inside; rounding must not fail it.
+  if (Math.abs(score) < 1e-9) score = 0;
   return result('safe-zone', score >= 0, score, 0, 0.05, started);
 }
 

@@ -2,7 +2,8 @@ import { gradePixels, isIdentityGrade, resolveGrade } from './color-grade.mjs';
 import { applyLut, FILM_LOOKS, filmLut, parseCubeLut } from './lut.mjs';
 import { analyzeImageColors, pickAccentColor, toOklab } from './color.mjs';
 import { analyzeImageFocus, focusCoverRect } from './smart-crop.mjs';
-import { chooseTitleInk, placeTextBlock, TEXT_POSITIONS } from './text-placement.mjs';
+import { SAFE_ZONES, safeZoneBounds } from './safe-zone.mjs';
+import { chooseTitleInk, pixelBox, placeTextBlock, TEXT_POSITIONS } from './text-placement.mjs';
 import { canvasMeasure, fitTitle } from './typeset.mjs';
 export const LOCAL_IMAGE_LIMITS = Object.freeze({
     files: 8,
@@ -314,8 +315,10 @@ function drawTitle(context, size, values, canvas, image) {
     const ink = optionValue(values, 'ink', 'readable', ['readable', 'image', 'exact']);
     const scrimMode = optionValue(values, 'scrim', 'auto', ['auto', 'off']);
     const padding = Math.max(1, Math.round(Math.min(size.width, size.height) * .055));
-    const maxWidth = Math.max(1, size.width - padding * 2);
-    const maxHeight = Math.max(1, size.height - padding * 2);
+    // `safeZone` keeps the whole title in the part of the picture an app leaves clear.
+    const safeZone = optionValue(values, 'safeZone', 'none', SAFE_ZONES), zone = safeZone !== 'none';
+    const bounds = safeZoneBounds(safeZone, size, { x: padding, y: padding, width: Math.max(1, size.width - padding * 2), height: Math.max(1, size.height - padding * 2) });
+    const { width: maxWidth, height: maxHeight } = bounds, middle = zone ? bounds.x + maxWidth / 2 : size.width / 2;
     // Balanced lines at the largest size up to the requested one that fits, with optical tracking and leading.
     const font = fontSize => `700 ${fontSize}px system-ui, -apple-system, sans-serif`;
     const { lines, fontSize, lineHeight, tracking, width: span, height: blockHeight } = fitTitle(text, { measure: canvasMeasure(context, font), width: maxWidth, height: maxHeight, maxSize: Math.min(requestedSize, maxHeight) });
@@ -324,8 +327,8 @@ function drawTitle(context, size, values, canvas, image) {
         context.letterSpacing = `${tracking}px`;
     // `auto` moves the block to the calmest band of the drawn image, starting from the bottom.
     const blockWidth = Math.min(maxWidth, span);
-    const place = position === 'auto' ? placeTextBlock(analyzeImageFocus(canvas, size.width, size.height), { canvas: size, block: { width: blockWidth, height: blockHeight }, bounds: { x: padding, y: padding, width: maxWidth, height: maxHeight }, home: { x: .5, y: 1 } }) : null;
-    const startY = place ? place.y : position === 'top' ? padding : position === 'center' ? (size.height - blockHeight) / 2 : size.height - padding - blockHeight;
+    const place = position === 'auto' ? placeTextBlock(analyzeImageFocus(canvas, size.width, size.height), { canvas: size, block: { width: blockWidth, height: blockHeight }, bounds, home: { x: .5, y: 1 } }) : null;
+    const startY = place ? place.y : position === 'top' ? bounds.y : position === 'center' ? (zone ? bounds.y + (maxHeight - blockHeight) / 2 : (size.height - blockHeight) / 2) : zone ? bounds.y + maxHeight - blockHeight : size.height - padding - blockHeight;
     context.textBaseline = 'top';
     context.textAlign = 'center';
     context.lineJoin = 'round';
@@ -334,7 +337,7 @@ function drawTitle(context, size, values, canvas, image) {
     if (ink !== 'exact') {
         // Sample what the title covers; at least 3:1 (WCAG AA for large text) over each colour covering 5% of it,
         // keeping the chosen colour behind a scrim rather than greying it out.
-        const surfaces = analyzeImageColors(canvas, size.width, size.height, { region: { x: (size.width - blockWidth) / 2, y: startY, width: blockWidth, height: blockHeight }, count: 4 })?.filter(surface => surface.weight >= .05);
+        const surfaces = analyzeImageColors(canvas, size.width, size.height, { region: { x: middle - blockWidth / 2, y: startY, width: blockWidth, height: blockHeight }, count: 4 })?.filter(surface => surface.weight >= .05);
         const accent = ink === 'image' ? pickAccentColor(analyzeImageColors(image.source, image.width, image.height) ?? []) : null;
         if (surfaces?.length) {
             const chosen = chooseTitleInk(surfaces, { prefer: [accent, color], minContrast: 3, scrim: scrimMode === 'auto' });
@@ -351,7 +354,7 @@ function drawTitle(context, size, values, canvas, image) {
         context.shadowBlur = pad * 2;
         context.shadowOffsetX = size.width * 2;
         context.beginPath?.();
-        context.roundRect?.((size.width - blockWidth) / 2 - pad - size.width * 2, startY - pad * .6, blockWidth + pad * 2, blockHeight + pad * 1.2, pad);
+        context.roundRect?.(middle - blockWidth / 2 - pad - size.width * 2, startY - pad * .6, blockWidth + pad * 2, blockHeight + pad * 1.2, pad);
         context.fill?.();
         context.restore?.();
         context.shadowBlur = 0;
@@ -361,12 +364,12 @@ function drawTitle(context, size, values, canvas, image) {
     context.fillStyle = fill;
     lines.forEach((line, index) => {
         const y = startY + index * lineHeight;
-        context.strokeText(line, size.width / 2, y, maxWidth);
-        context.fillText(line, size.width / 2, y, maxWidth);
+        context.strokeText(line, middle, y, maxWidth);
+        context.fillText(line, middle, y, maxWidth);
     });
     if ('letterSpacing' in context)
         context.letterSpacing = '0px';
-    return { ink: fill, lines, placement: { position: place?.position ?? position, x: Math.round((size.width - blockWidth) / 2), y: Math.round(startY), moved: place?.moved ?? false }, scrim };
+    return { ink: fill, lines, placement: { position: place?.position ?? position, ...pixelBox({ x: middle - blockWidth / 2, y: startY, width: blockWidth, height: blockHeight }, zone), moved: place?.moved ?? false }, scrim };
 }
 // The last parsed .cube text, so a live preview does not re-parse the same file on every edit.
 let cubeCache = { text: null, lut: null };

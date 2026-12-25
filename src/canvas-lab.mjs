@@ -4,7 +4,8 @@ import { analyzeImageColors, pickAccentColor, pickLegibleColor } from './color.m
 import { checkInkVision, checkPaletteDistinct } from './color-vision.mjs';
 import { PALETTE_LIMITS, PALETTE_ORDERS, PALETTE_SORTS, palettePixelSize, pullPalette } from './palette.mjs';
 import { analyzeImageFocus, focusCoverRect } from './smart-crop.mjs';
-import { chooseTitleInk, placeTextBlock, TEXT_POSITIONS } from './text-placement.mjs';
+import { SAFE_ZONES, safeZoneBounds } from './safe-zone.mjs';
+import { chooseTitleInk, pixelBox, placeTextBlock, TEXT_POSITIONS } from './text-placement.mjs';
 import { canvasMeasure, fitTitle } from './typeset.mjs';
 import { runRecipeValues } from './run-record.mjs';
 import { GLITCH_EFFECTS, GLITCH_LIMITS, GLITCH_TREATMENTS, glitchPixels, planGlitch } from './glitch.mjs';
@@ -48,6 +49,8 @@ export function canvasLabSettings(operation, values = {}) {
     count: (() => { const value = number('count', 6, PALETTE_LIMITS.minColors, PALETTE_LIMITS.colors); if (!Number.isInteger(value)) throw new Error(`count must be a whole number from ${PALETTE_LIMITS.minColors} to ${PALETTE_LIMITS.colors}.`); return value; })(),
     frames: (() => { const value = number('frames', 5, 0, TRANSITION_LIMITS.frames); if (!Number.isInteger(value) || value === 1) throw new Error(`frames must be 0 or a whole number from 2 to ${TRANSITION_LIMITS.frames}.`); return value; })(),
     ...(operation === 'print' ? printPaperSettings(values, option, number) : {}),
+    // Kept only when chosen, so earlier poster and letter runs keep their records.
+    ...(['poster', 'letter'].includes(operation) && option('safeZone', 'none', SAFE_ZONES) !== 'none' ? { safeZone: values.safeZone } : {}),
   };
 }
 /** Riso register names and the misregistration each one prints (`null`: the seeded, width-scaled default). */
@@ -136,9 +139,9 @@ function fit(ctx, image, x, y, width, height, contain = false, focus = null) {
 }
 function round(ctx, x, y, width, height, radius, fill) { ctx.fillStyle = fill; ctx.beginPath(); ctx.roundRect(x, y, width, height, radius); ctx.fill(); }
 // Balanced lines (at most six) at the largest size that fits, with optical tracking and leading.
-function lettering(ctx, settings, width, height) {
+function lettering(ctx, settings, width, height, room = { width: width * .82, height: height * .65 }) {
   const font = size => `900 ${size}px system-ui, sans-serif`;
-  const layout = fitTitle(settings.title, { measure: canvasMeasure(ctx, font), width: width * .82, height: height * .65, maxSize: Math.round(width / (settings.title.length > 50 ? 12 : 8)), minSize: 16, maxLines: 6 });
+  const layout = fitTitle(settings.title, { measure: canvasMeasure(ctx, font), ...room, maxSize: Math.round(width / (settings.title.length > 50 ? 12 : 8)), minSize: 16, maxLines: 6 });
   ctx.font = font(layout.fontSize); if ('letterSpacing' in ctx) ctx.letterSpacing = `${layout.tracking}px`;
   return { ...layout, lines: layout.lines.slice(0, 6), height: Math.min(6, layout.lines.length) * layout.lineHeight };
 }
@@ -303,14 +306,17 @@ export async function runCanvasLab(operation, files = [], values = {}, options) 
       paletteCard(ctx, images[0], focus[0], palette, width, height);
     } else {
       if (images[0]) fit(ctx, images[0], 0, 0, width, height, false, focus[0]);
-      const type = lettering(ctx, settings, width, height); lines = type.lines; ctx.textBaseline = 'top';
-      const cinema = settings.treatment === 'cinema', span = Math.min(width * .84, type.width);
+      // `safeZone` keeps the title and the credit line in the part of the picture an app leaves clear.
+      const safe = settings.safeZone ?? 'none', guarded = safe !== 'none', layout = { x: width * .08, y: height * .1, width: width * .84, height: height * (operation === 'poster' ? .78 : .8) };
+      const credit = guarded ? safeZoneBounds(safe, { width, height }, { ...layout, y: height * .045, height: height * .9 }) : { x: layout.x, y: height * .045 };
+      const bounds = safeZoneBounds(safe, { width, height }, guarded ? { ...layout, y: Math.max(layout.y, credit.y + 44), height: layout.y + layout.height - Math.max(layout.y, credit.y + 44) } : layout);
+      const type = lettering(ctx, settings, width, height, guarded ? { width: Math.min(width * .82, bounds.width), height: Math.min(height * .65, bounds.height) } : undefined); lines = type.lines; ctx.textBaseline = 'top';
+      const cinema = settings.treatment === 'cinema', span = Math.min(bounds.width, type.width);
       // The title goes to the calmest part of the composed image, below the credit line; a blank artboard keeps the classic layout.
       const calm = settings.position === 'auto' && images[0] ? analyzeImageFocus(canvas, width, height) : null;
-      const bounds = { x: width * .08, y: height * .1, width: width * .84, height: height * (operation === 'poster' ? .78 : .8) };
       const place = placeTextBlock(calm, { canvas: { width, height }, block: { width: span, height: type.height }, bounds, position: settings.position,
         home: { x: cinema ? .5 : 0, y: operation === 'poster' ? 1 : .5 }, columns: !cinema && span < bounds.width * .8 ? 3 : 1 });
-      placement = { position: place.position, x: Math.round(place.x), y: Math.round(place.y), moved: place.moved };
+      placement = { position: place.position, ...pixelBox({ x: place.x, y: place.y, width: span, height: type.height }, guarded), moved: place.moved };
       // The poster shade darkens toward the top when the title moved there, otherwise toward the bottom as before.
       if (operation === 'poster') { const top = place.moved && place.position === 'top'; const shade = ctx.createLinearGradient(0, top ? height * .75 : height * .25, 0, top ? 0 : height); shade.addColorStop(0, '#0000'); shade.addColorStop(1, '#000e'); ctx.fillStyle = shade; ctx.fillRect(0, 0, width, height); }
       ({ ink, scrim, inkVision } = inkColor(canvas, { x: place.x, y: place.y, width: span, height: type.height }, settings, images[0]));
@@ -321,8 +327,8 @@ export async function runCanvasLab(operation, files = [], values = {}, options) 
         ctx.beginPath(); ctx.roundRect(place.x - pad - width * 2, place.y - pad * .6, span + pad * 2, type.height + pad * 1.2, pad); ctx.fill(); ctx.restore();
       }
       ctx.fillStyle = ink; ctx.textAlign = cinema ? 'center' : 'left';
-      lines.forEach((line, index) => ctx.fillText(line, cinema ? place.x + span / 2 : place.x, place.y + index * type.lineHeight, width * .86));
-      if ('letterSpacing' in ctx) ctx.letterSpacing = '0px'; ctx.font = '500 20px system-ui'; ctx.fillStyle = '#e1e9da'; ctx.textAlign = 'left'; ctx.fillText('AN OPTIMAI ORIGINAL', width * .08, height * .045);
+      lines.forEach((line, index) => ctx.fillText(line, cinema ? place.x + span / 2 : place.x, place.y + index * type.lineHeight, guarded ? bounds.width : width * .86));
+      if ('letterSpacing' in ctx) ctx.letterSpacing = '0px'; ctx.font = '500 20px system-ui'; ctx.fillStyle = '#e1e9da'; ctx.textAlign = 'left'; ctx.fillText('AN OPTIMAI ORIGINAL', credit.x, credit.y);
       ctx.strokeStyle = '#fff7'; ctx.lineWidth = 2; ctx.strokeRect(width * .04, height * .025, width * .92, height * .95);
     }
     abort(signal); report('export', { message: 'Saving the PNG.' });

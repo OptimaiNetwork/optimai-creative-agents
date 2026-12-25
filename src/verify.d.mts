@@ -1,3 +1,4 @@
+import type { SafeZonePreset } from './safe-zone.mjs';
 export declare const VERIFY_LIMITS: Readonly<{ maxPixels: 262144; maxBoxes: 64; maxEvents: 4096; maxPalette: 32 }>;
 
 /** An sRGB color as `[r, g, b]`, each 0–255. */
@@ -42,8 +43,8 @@ export declare function checkTextContrast(
 export declare function checkTextSize(heightPx: number, options?: { minPx?: number }): CheckResult;
 /** Share of visual interest left uncovered by text boxes (1 minus the covered share). */
 export declare function checkTextOverlap(focus: FocusMap, boxes: Box[], options?: { maxShare?: number }): CheckResult;
-/** Smallest signed margin of any box to the safe zone's edges. */
-export declare function checkSafeZone(boxes: Box[], options?: { zone?: Box }): CheckResult;
+/** Smallest signed margin of any box to the safe zone's edges: a 5% inset, your own `zone`, or a `preset` for a picture of size `frame`. */
+export declare function checkSafeZone(boxes: Box[], options?: { zone?: Box; preset?: undefined; frame?: undefined } | { zone?: undefined; preset: SafeZonePreset; frame?: { width: number; height: number } }): CheckResult;
 /** 1 minus the relative aspect error of a delivered size. */
 export declare function checkAspect(width: number, height: number, aspect: number, options?: { tolerance?: number }): CheckResult;
 /** Signed margin of a duration to `[min, max]`, in seconds. */

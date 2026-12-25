@@ -121,9 +121,9 @@ const llmsRules = pkg => [
   'How to work with this SDK:', '',
   '- A recipe is a portable v1 JSON manifest: a reviewed template ID, approved setting values and a creative brief. It never carries code, model URLs or credentials.',
   '- Scaffold with `npm run create`, validate with `node scripts/verify.mjs path/to/agent.json`, and run `npm test` before proposing a change.',
-  '- Import the public subpaths below; each module ships a `.d.mts` declaration beside it. Files without a subpath are internal. `npm run mcp` starts the local stdio MCP adapter.',
-  `- Optional peers stay optional and pinned: ${Object.entries(pkg.peerDependencies ?? {}).map(([name, version]) => `\`${name}@${version}\``).join(', ')}. Canvas, catalog, color, crop, verify and beat modules need none.`,
-  '- Selected media stays on the device. Media generation, accounts and billing belong to the host application, not this SDK.', '',
+  '- Import the public subpaths below; each has a `.d.mts` declaration beside it. Other files are internal. `npm run mcp` starts the local stdio MCP adapter.',
+  `- Optional peers are pinned: ${Object.entries(pkg.peerDependencies ?? {}).map(([name, version]) => `\`${name}@${version}\``).join(', ')}. Canvas, catalog, color, crop, verify and beat modules need none.`,
+  '- Selected media stays on the device. Generation, accounts and billing belong to the host, not this SDK.', '',
 ];
 const llmsTemplates = catalog => catalogGroups(catalog).map(([label, agents]) => `- ${label[0].toUpperCase()}${label.slice(1)} (${agents.length}): ${agents.map(agent => `\`${agent.id}\``).join(', ')}`);
 const subpathName = (pkg, subpath) => `${pkg.name}${subpath === '.' ? '' : subpath.slice(1)}`;

@@ -7,6 +7,8 @@ import { CANVAS_LAB_AGENTS, canvasLabRecipeSettings, canvasLabRecipeValues, canv
 import { contrastRatio, toOklab, toOklch } from '../src/color.mjs';
 import { fitTitle } from '../src/typeset.mjs';
 import { planGlitch } from '../src/glitch.mjs';
+import { safeZoneRect } from '../src/safe-zone.mjs';
+import { checkSafeZone } from '../src/verify.mjs';
 
 const image = (name = 'local.png', bytes = [137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 0]) => new File([new Uint8Array(bytes)], name, { type: 'image/png' });
 const tick = () => new Promise(resolve => setImmediate(resolve));
@@ -578,3 +580,20 @@ test('canvas runs report prepare → render → frame → export → ready and t
   await assert.rejects(runCanvasLab('mockup', [image()], {}, bare.signal), { name: 'AbortError' }, 'a bare AbortSignal still works');
   assert.equal((await runCanvasLab('poster', [], {}, null)).filename, 'optimai-poster.png');
 }, { context: pixelContext }));
+
+test('safeZone keeps poster and letter titles and the credit line clear of app overlays, and is left out of a run when off', async () => canvasHarness(async h => {
+  assert.equal('safeZone' in canvasLabSettings('poster', { safeZone: 'none' }), false, 'Earlier runs keep their settings and hashes.');
+  assert.equal('safeZone' in canvasLabSettings('blend', { safeZone: 'story' }), false);
+  assert.throws(() => canvasLabSettings('poster', { safeZone: 'billboard' }), /supported safeZone/);
+  assert.deepEqual(canvasLabRecipeValues('poster-lab', { ...canvasLabRecipeSettings('poster-lab'), safeZone: 'story' }).extra, { safeZone: 'story' });
+  for (const operation of ['poster', 'letter']) for (const ratio of ['1:1', '4:5', '16:9', '9:16']) for (const preset of ['vertical', 'story', 'square']) for (const position of ['auto', 'top', 'center', 'bottom']) for (const treatment of ['editorial', 'cinema']) {
+    const mark = h.calls.text.length, out = await runCanvasLab(operation, [image()], { title: 'A new beginning for everyone', ratio, position, treatment, safeZone: preset });
+    const { x, y, width, height } = out.placement, frame = { width: out.width, height: out.height };
+    const check = checkSafeZone([{ x: x / out.width, y: y / out.height, width: width / out.width, height: height / out.height }], { preset, frame });
+    assert.ok(check.pass, `${operation} ${ratio} ${preset} ${position} ${treatment}: margin ${check.score}`);
+    const credit = h.calls.text.slice(mark).find(call => call.args[0] === 'AN OPTIMAI ORIGINAL').args, zone = safeZoneRect(preset, frame);
+    assert.ok(credit[1] >= zone.x * out.width - 1e-6 && credit[2] >= zone.y * out.height - 1e-6 && credit[2] + 20 <= y, 'The credit line is clear and above the title.');
+  }
+  const plain = await runCanvasLab('poster', [image()], { title: 'A new beginning', ratio: '9:16' });
+  assert.equal(checkSafeZone([{ x: .1, y: plain.placement.y / plain.height, width: .5, height: plain.placement.height / plain.height }], { preset: 'vertical', frame: plain }).pass, false, 'Without it the classic poster title sits in the caption band.');
+}));

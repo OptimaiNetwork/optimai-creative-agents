@@ -13,7 +13,7 @@
 import { contrastRatio, formatHexColor, parseHexColor, pickLegibleColor, toOklab } from './color.mjs';
 
 export const TEXT_POSITIONS = Object.freeze(['auto', 'top', 'center', 'bottom']);
-export const PLACEMENT_LIMITS = Object.freeze({ maxSteps: 33, maxOpacity: 0.85 });
+export const PLACEMENT_LIMITS = Object.freeze({ maxSteps: 33, maxOpacity: 0.85, maxAvoid: 16 });
 const HOMES = Object.freeze({ top: 0, center: 0.5, bottom: 1 });
 
 const clamp01 = value => Math.min(1, Math.max(0, value));
@@ -83,13 +83,21 @@ export function regionInterest(focus, region, canvas) {
  * so a weak focus map never shuffles a classic layout. Without a focus map, or with a
  * flat one, the block stays home. Returns `{ x, y, width, height, position,
  * interest, homeInterest, moved }`, where `position` names the vertical third.
+ *
+ * `avoid` lists rectangles (canvas pixels) the block must not touch, such as a
+ * logo. It outranks interest and applies to fixed positions too: the block goes
+ * to the nearest clear spot, and `auto` looks for a calm one among the clear
+ * spots only. When nothing is clear it covers as little as it can. `columns: 1`
+ * still means up and down only. The result then adds `clear`.
  */
-export function placeTextBlock(focus, { canvas, block, bounds, position = 'auto', home = { x: 0, y: 1 }, homeBias = 0.25, minGain = 0.25, columns = 1, rows = 9, breathing } = {}) {
+export function placeTextBlock(focus, { canvas, block, bounds, position = 'auto', home = { x: 0, y: 1 }, homeBias = 0.25, minGain = 0.25, columns = 1, rows = 9, breathing, avoid = [] } = {}) {
   if (!(canvas?.width > 0) || !(canvas?.height > 0)) throw new RangeError('Pass the canvas { width, height }.');
   const area = bounds ?? { x: 0, y: 0, width: canvas.width, height: canvas.height };
   checkRect(block, 'Block', false); checkRect(area, 'Bounds');
   if (!TEXT_POSITIONS.includes(position)) throw new RangeError(`Choose a position: ${TEXT_POSITIONS.join(', ')}.`);
   if (focus) checkFocus(focus);
+  if (!Array.isArray(avoid) || avoid.length > PLACEMENT_LIMITS.maxAvoid) throw new RangeError(`Pass at most ${PLACEMENT_LIMITS.maxAvoid} rectangles to avoid.`);
+  avoid.forEach(entry => checkRect(entry, 'Avoid'));
   const steps = value => Math.max(1, Math.min(PLACEMENT_LIMITS.maxSteps, Math.round(Number(value) || 1)));
   const bias = Math.max(0, Number(homeBias) || 0);
   const start = { x: clamp01(Number(home?.x ?? 0)), y: position === 'auto' ? clamp01(Number(home?.y ?? 1)) : HOMES[position] };
@@ -99,18 +107,32 @@ export function placeTextBlock(focus, { canvas, block, bounds, position = 'auto'
   const read = rect => reader({ x: rect.x - air, y: rect.y - air, width: rect.width + air * 2, height: rect.height + air * 2 });
   const at = (u, v) => ({ x: area.x + freeX * u, y: area.y + freeY * v, width: block.width, height: block.height });
   const axis = (count, value) => [...new Set([value, ...Array.from({ length: count }, (_, index) => count > 1 ? index / (count - 1) : value)])];
-  const homeInterest = read(at(start.x, start.y));
-  let best = { u: start.x, v: start.y, interest: homeInterest, cost: homeInterest };
-  if (position === 'auto' && focus) {
-    for (const v of axis(freeY > 0 ? steps(rows) : 1, start.y)) {
-      for (const u of axis(freeX > 0 ? steps(columns) : 1, start.x)) {
-        const interest = read(at(u, v)), cost = interest + bias * Math.hypot(u - start.x, v - start.y);
-        if (cost < best.cost - 1e-9 && homeInterest - interest >= Math.max(0, Number(minGain) || 0)) best = { u, v, interest, cost };
-      }
+  const covered = box => avoid.reduce((sum, other) => sum + Math.max(0, Math.min(box.x + box.width, other.x + other.width) - Math.max(box.x, other.x)) * Math.max(0, Math.min(box.y + box.height, other.y + other.height) - Math.max(box.y, other.y)), 0);
+  // With rectangles to avoid, the spots flush against them are candidates too, so a narrow gap is never missed.
+  const flush = (free, origin, size, from, length) => free > 0 ? avoid.flatMap(other => [other[from] - size, other[from] + other[length]]).map(value => (value - origin) / free).filter(value => value >= 0 && value <= 1) : [];
+  const searching = position === 'auto' && focus, wide = freeX > 0 ? steps(columns) : 1;
+  const spots = searching || avoid.length ? axis(freeY > 0 ? steps(rows) : 1, start.y).concat(flush(freeY, area.y, block.height, 'y', 'height'))
+    .flatMap(v => axis(wide, start.x).concat(wide > 1 ? flush(freeX, area.x, block.width, 'x', 'width') : []).map(u => ({ u, v, over: covered(at(u, v)) }))) : [];
+  const least = spots.reduce((value, spot) => Math.min(value, spot.over), Infinity) + 1e-6;
+  const open = spots.filter(spot => spot.over <= least), away = spot => Math.hypot((spot.u - start.x) * freeX, (spot.v - start.y) * freeY);
+  const base = avoid.length ? open.reduce((near, spot) => away(spot) < away(near) - 1e-9 ? spot : near) : { u: start.x, v: start.y };
+  const homeInterest = read(at(base.u, base.v));
+  let best = { u: base.u, v: base.v, interest: homeInterest, cost: homeInterest };
+  if (searching) {
+    for (const { u, v } of open) {
+      const interest = read(at(u, v)), cost = interest + bias * Math.hypot(u - base.u, v - base.v);
+      if (cost < best.cost - 1e-9 && homeInterest - interest >= Math.max(0, Number(minGain) || 0)) best = { u, v, interest, cost };
     }
   }
   const rect = at(best.u, best.v), middle = (rect.y + rect.height / 2) / canvas.height;
-  return { ...rect, position: middle < 1 / 3 ? 'top' : middle > 2 / 3 ? 'bottom' : 'center', interest: best.interest, homeInterest, moved: best.u !== start.x || best.v !== start.y };
+  return { ...rect, position: middle < 1 / 3 ? 'top' : middle > 2 / 3 ? 'bottom' : 'center', interest: best.interest, homeInterest, moved: best.u !== start.x || best.v !== start.y, ...(avoid.length ? { clear: covered(rect) <= 1e-6 } : {}) };
+}
+
+/** A rectangle in whole pixels. `inward` rounds toward its middle, so a block flush with an edge never reports past it. */
+export function pixelBox({ x, y, width, height }, inward = false) {
+  if (!inward) return { x: Math.round(x), y: Math.round(y), width: Math.round(width), height: Math.round(height) };
+  const left = Math.ceil(x), top = Math.ceil(y);
+  return { x: left, y: top, width: Math.max(0, Math.floor(x + width) - left), height: Math.max(0, Math.floor(y + height) - top) };
 }
 
 /**

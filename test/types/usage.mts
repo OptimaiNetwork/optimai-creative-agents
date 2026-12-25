@@ -23,6 +23,8 @@ import { exportCanvasVideo, probeVideoExport } from '@optimai/creative-agents/vi
 import { createTransitionClip } from '@optimai/creative-agents/canvas-lab';
 import { createMusicReactiveRenderer } from '@optimai/creative-agents/music-reactive';
 import { FRAME_SCULPTURE_TURNTABLE, type FrameSculptureController } from '@optimai/creative-agents/frame-sculpture';
+import { safeZoneOverlays, type SafeZonePreset } from '@optimai/creative-agents/safe-zone';
+import { checkSafeZone } from '@optimai/creative-agents/verify';
 import { checkPaletteDistinct, describeColorVision, simulateColorVision, type ColorVisionType } from '@optimai/creative-agents/color-vision';
 import { paletteFiles, readAse, buildPalette, type Palette } from '@optimai/creative-agents/palette';
 import { createAssetIndex, loadAssetIndex, readImageFeatures, type AssetSearchResult } from '@optimai/creative-agents/asset-search';
@@ -148,6 +150,12 @@ export async function swatches(photo: File, bytes: Uint8Array): Promise<Blob[]> 
   const words: string = describeColorVision(checkPaletteDistinct((palette ?? imported).colors));
   if (!words) return [];
   return paletteFiles(palette ?? imported).map(file => new Blob([file.data], { type: file.type }));
+}
+export function clearOfApps(title: { x: number; y: number; width: number; height: number }, frame: { width: number; height: number }): string[] {
+  const preset: SafeZonePreset = 'vertical';
+  // @ts-expect-error a zone and a preset cannot be combined
+  checkSafeZone([title], { preset, zone: title });
+  return checkSafeZone([title], { preset, frame }).pass ? [] : safeZoneOverlays(preset, frame).map(part => part.label);
 }
 export function ollamaRequest(brief: string): { format: Record<string, unknown> | 'json'; fits: boolean } {
   const task = prepareCreativeAgentTask({ templateId: 'storyboard-builder', values: { scenes: 6 }, brief });

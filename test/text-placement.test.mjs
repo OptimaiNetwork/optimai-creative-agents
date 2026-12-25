@@ -113,3 +113,28 @@ test('title ink keeps the creator color behind a scrim instead of greying it out
   assert.notEqual(hard.ink, '#c0c0c0');
   assert.ok(hard.surfaces.every(surface => contrastRatio(hard.ink, surface) >= 3));
 });
+
+test('avoid rectangles outrank calm and hold for fixed positions, with the least cover when nothing is clear', () => {
+  const low = focusOf({ x: .15, y: .55, width: .7, height: .35 });
+  const meets = (place, rect) => place.x < rect.x + rect.width - 1e-6 && place.x + place.width > rect.x + 1e-6 && place.y < rect.y + rect.height - 1e-6 && place.y + place.height > rect.y + 1e-6;
+  const band = { x: 0, y: 1000, width: 1200, height: 500 };
+  const fixed = placeTextBlock(null, { canvas, block, bounds, position: 'bottom', avoid: [band] });
+  assert.equal(fixed.y, 700, 'The title rests on top of the band, the nearest clear spot.');
+  assert.deepEqual([fixed.clear, fixed.moved], [true, true]);
+  // The calmest band of this scene is the top; a logo there sends the title to the calmest clear spot instead.
+  const free = placeTextBlock(low, { canvas, block, bounds }), logo = { x: 0, y: 0, width: 1200, height: free.y + 60 };
+  const auto = placeTextBlock(low, { canvas, block, bounds, avoid: [logo] });
+  assert.ok(!meets(auto, logo) && auto.clear);
+  // One gap exactly the block's height, off the candidate grid, is still found.
+  const gap = placeTextBlock(null, { canvas, block, bounds, avoid: [{ x: 0, y: 0, width: 1200, height: 433 }, { x: 0, y: 733, width: 1200, height: 767 }] });
+  assert.ok(Math.abs(gap.y - 433) < 1e-6 && gap.clear);
+  // Sideways moves need columns, as before.
+  const rail = { x: 700, y: 0, width: 500, height: 1500 }, narrow = { width: 400, height: 300 };
+  assert.equal(placeTextBlock(null, { canvas, block: narrow, bounds, home: { x: 1, y: 1 }, avoid: [rail] }).clear, false);
+  assert.equal(placeTextBlock(null, { canvas, block: narrow, bounds, home: { x: 1, y: 1 }, columns: 3, avoid: [rail] }).x, 300);
+  const covered = placeTextBlock(null, { canvas, block, bounds, avoid: [{ x: 0, y: 0, width: 1200, height: 1400 }] });
+  assert.equal(covered.clear, false); assert.equal(covered.y + covered.height, bounds.y + bounds.height, 'Covers as little as it can.');
+  assert.equal('clear' in free, false, 'Without avoid the result is unchanged.');
+  assert.throws(() => placeTextBlock(null, { canvas, block, avoid: [{ x: 0, y: 0, width: -1, height: 1 }] }), /Avoid/);
+  assert.throws(() => placeTextBlock(null, { canvas, block, avoid: Array(17).fill(band) }), /at most 16/);
+});

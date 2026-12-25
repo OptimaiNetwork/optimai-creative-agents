@@ -164,6 +164,11 @@
       "import": "./src/palette.mjs",
       "default": "./src/palette.mjs"
     },
+    "./safe-zone": {
+      "types": "./src/safe-zone.d.mts",
+      "import": "./src/safe-zone.mjs",
+      "default": "./src/safe-zone.mjs"
+    },
     "./color-vision": {
       "types": "./src/color-vision.d.mts",
       "import": "./src/color-vision.mjs",

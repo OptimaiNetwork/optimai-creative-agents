@@ -3,6 +3,7 @@ import test from 'node:test';
 import * as runtime from '../src/browser-runtime.mjs';
 import { contrastRatio } from '../src/color.mjs';
 import { fitTitle } from '../src/typeset.mjs';
+import { checkSafeZone } from '../src/verify.mjs';
 
 const image = (name = 'test.png', bytes = [137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 0], type = 'image/png') => new File([new Uint8Array(bytes)], name, { type });
 
@@ -456,3 +457,13 @@ test('Title Frame position: auto avoids the subject, and a failing white title k
         }) });
     } finally { if (previous === undefined) delete globalThis.OffscreenCanvas; else globalThis.OffscreenCanvas = previous; }
 });
+
+test('Title Frame safeZone keeps every fixed position clear of app overlays', async () => browserHarness(async h => {
+    for (const preset of ['vertical', 'story', 'square']) for (const position of ['top', 'center', 'bottom', 'auto']) {
+        const mark = h.calls.text.length, out = await runtime.runLocalTool('type-overlay', [image()], { title: 'Bright sky over the harbour', position, safeZone: preset });
+        const { x, y, width, height } = out.placement;
+        assert.ok(checkSafeZone([{ x: x / 600, y: y / 300, width: width / 600, height: height / 300 }], { preset, frame: out }).pass, `${preset} ${position}`);
+        assert.ok(Math.abs(h.calls.text[mark][1] - (x + width / 2)) <= 1, 'Lines are centred on the clear part.');
+    }
+    await assert.rejects(runtime.runLocalTool('type-overlay', [image()], { safeZone: 'billboard' }), /supported safeZone/);
+}));
