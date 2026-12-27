@@ -1,6 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { VIDEO_EXPORT_LIMITS, VIDEO_EXPORT_FORMATS, RECORDER_VIDEO_TYPES, VideoExportError, chooseRecorderType, checkExportDuration, exportFrameCount, videoExtension, videoExportFilename, waitForExportSetup, readMediaForExport, waitMediaReady, rewindMedia, saveBlob, probeVideoExport, encodeCanvasVideo, recordCanvasVideo, exportCanvasVideo } from '../src/video-export.mjs';
+import { VIDEO_EXPORT_LIMITS, VIDEO_EXPORT_FORMATS, RECORDER_VIDEO_TYPES, VideoExportError, chooseRecorderType, checkExportDuration, exportFrameCount, videoExtension, videoExportFilename, waitForExportSetup, readMediaForExport, waitMediaReady, rewindMedia, saveBlob, probeVideoExport, encodeCanvasVideo, recordCanvasVideo, exportCanvasVideo, createVideoFinisher } from '../src/video-export.mjs';
+import { gradePixels } from '../src/color-grade.mjs';
+import { applyLut, filmLut } from '../src/lut.mjs';
+import { printPixels } from '../src/print.mjs';
 
 // A fake mediabunny with the same surface as 1.62.1: it records every call and builds a byte "file" from frames.
 function fakeMediabunny({ encodable = () => true, failAt, noAudio } = {}) {
@@ -280,4 +283,78 @@ test('exportCanvasVideo follows the probe, falls back to the recorder once, and 
   assert.equal(recorded.engine, 'recorder');
   await assert.rejects(exportCanvasVideo({ probe: { engine: 'none', recorderType: null }, canvas: stack.canvas, render: stack.render, frames: 2 }), { code: 'unsupported' });
   await assert.rejects(exportCanvasVideo({ canvas: stack.canvas, render: stack.render, frames: 2 }), { code: 'unsupported' });
+});
+
+// Real CPU pixels behind a tiny 2D canvas, so a finish is checked on bytes rather than on call logs.
+function pixelCanvas(width, height, extra = {}) {
+  let data = new Uint8ClampedArray(width * height * 4);
+  const canvas = { width, height, ...extra, get data() { return data; }, getContext(kind) {
+    return kind !== '2d' ? null : { clearRect() { data.fill(0); }, drawImage(source) { data.set(source.data); }, getImageData: () => ({ data: data.slice(), width, height }), putImageData(image) { data.set(image.data); } };
+  } };
+  return canvas;
+}
+/** Runs `task` with a document that makes pixel canvases, and returns the canvases it made. */
+async function withDocument(task, extra) {
+  const before = globalThis.document, made = [];
+  globalThis.document = { createElement: () => { const canvas = pixelCanvas(8, 6, extra?.()); made.push(canvas); return canvas; } };
+  try { await task(made); } finally { if (before === undefined) delete globalThis.document; else globalThis.document = before; }
+}
+const paint = (canvas, frame) => { for (let i = 0; i < canvas.data.length; i += 4) canvas.data.set([40 + i % 90, 90 + frame * 20, 160 - i % 70, 255], i); };
+
+test('a finish reaches every encoded frame, in grade, LUT, print order, and leaves the drawing canvas alone', async () => {
+  const finish = { grade: 'warm', lut: filmLut('golden'), amount: 0.7, print: { look: 'bayer', scale: 1 } };
+  await withDocument(async made => {
+    const canvas = pixelCanvas(8, 6), encoded = [], mb = fakeMediabunny();
+    mb.CanvasSource.prototype.add = async function () { this.frames.push(1); encoded.push(this.canvas.data.slice()); };
+    const result = await encodeCanvasVideo({ mediabunny: mb, canvas, frames: 3, render: frame => paint(canvas, frame), finish });
+    assert.equal(result.frames, 3); assert.equal(made.length, 1, 'one finish canvas serves the whole export');
+    for (let frame = 0; frame < 3; frame++) {
+      const source = pixelCanvas(8, 6); paint(source, frame);
+      const expected = source.data.slice();
+      gradePixels(expected, 8, 6, 'warm', { seed: 0 }); applyLut(expected, 8, 6, finish.lut, { amount: 0.7 }); printPixels(expected, 8, 6, finish.print, expected);
+      assert.deepEqual(encoded[frame], expected, `frame ${frame}`); assert.notDeepEqual(encoded[frame], source.data);
+      if (frame === 2) assert.deepEqual(canvas.data, source.data, 'the drawing is not changed');
+    }
+  });
+});
+
+test('no finish, or an empty one, encodes the host canvas itself and loads nothing', async () => {
+  for (const finish of [undefined, null, {}, { grade: null, lut: null, print: null }]) {
+    const mb = fakeMediabunny(), canvas = { width: 8, height: 6 }; let used;
+    const Base = mb.CanvasSource; mb.CanvasSource = class extends Base { constructor(...args) { super(...args); used = args[0]; } };
+    await encodeCanvasVideo({ mediabunny: mb, canvas, frames: 1, render() {}, finish });
+    assert.equal(used, canvas);
+    assert.equal(await createVideoFinisher(canvas, finish), null);
+  }
+});
+
+test('a shared processor is used and kept; an own one is freed; bad finishes are named and never retried on the recorder', async () => {
+  await withDocument(async made => {
+    const canvas = pixelCanvas(8, 6); let destroyed = 0, sent = 0;
+    const pixels = { backend: 'webgpu', frame: async (source, options) => { assert.equal(source, canvas); assert.equal(options.target, made.at(-1)); sent++; }, destroy: () => { destroyed++; } };
+    await encodeCanvasVideo({ mediabunny: fakeMediabunny(), canvas, frames: 4, render() {}, finish: { print: 'riso', pixels } });
+    assert.deepEqual([sent, destroyed], [4, 0]); assert.equal(made.at(-1).width, 0, 'the finish canvas is released');
+    const stack = recordingStack(), probe = { engine: 'webcodecs', container: 'mp4', videoCodec: 'avc', audioCodec: null, recorderType: 'video/webm' };
+    const lost = { ...pixels, frame: async () => { throw new Error('out of memory'); } }, mb = fakeMediabunny();
+    await assert.rejects(exportCanvasVideo({ probe, mediabunny: mb, canvas, frames: 2, render() {}, finish: { grade: 'warm', pixels: lost }, env: stack.env, timers: stack.timers }), error => error instanceof VideoExportError && error.code === 'finish-failed' && /out of memory/.test(error.message));
+    assert.equal(mb.log.at(-1)[0], 'cancel'); assert.ok(!stack.recorder, 'a failed finish does not restart on the recorder');
+    await assert.rejects(encodeCanvasVideo({ mediabunny: fakeMediabunny(), canvas, frames: 1, render() {}, finish: { grade: 'no such grade' } }), { code: 'finish-failed' });
+    for (const finish of ['warm', [], { glow: 1 }, { grade: 'warm', pixels: {} }]) await assert.rejects(encodeCanvasVideo({ mediabunny: fakeMediabunny(), canvas, frames: 1, render() {}, finish }), TypeError);
+    const controller = new AbortController(), stopping = { ...pixels, frame: async () => { controller.abort(new Error('user left')); throw new Error('user left'); } };
+    await assert.rejects(encodeCanvasVideo({ mediabunny: fakeMediabunny(), canvas, frames: 2, render() {}, signal: controller.signal, finish: { grade: 'warm', pixels: stopping } }), { name: 'AbortError' });
+  });
+});
+
+test('the recorder records the finished canvas, and refuses a finish that cannot keep up before it starts', async () => {
+  const stack = recordingStack(), order = [];
+  await withDocument(async made => {
+    const canvas = pixelCanvas(8, 6, { captureStream: () => { throw new Error('the plain canvas must not be recorded'); } });
+    const pixels = cost => ({ backend: 'cpu', frame: async () => { stack.clock.now += cost; order.push('finish'); } });
+    const result = await recordCanvasVideo({ canvas, frames: 4, fps: 30, render: frame => { order.push(`draw ${frame}`); }, env: stack.env, timers: stack.timers, finish: { print: 'riso', pixels: pixels(10) } });
+    assert.equal(result.engine, 'recorder'); assert.equal(made.length, 1);
+    assert.deepEqual(order, ['draw 0', 'finish', 'draw 1', 'finish', 'draw 2', 'finish', 'draw 3', 'finish']);
+    const starts = stack.log.filter(([kind]) => kind === 'start').length;
+    await assert.rejects(recordCanvasVideo({ canvas, frames: 4, fps: 30, render() {}, env: stack.env, timers: stack.timers, finish: { print: 'riso', pixels: pixels(50) } }), { code: 'finish-too-slow' });
+    assert.equal(stack.log.filter(([kind]) => kind === 'start').length, starts, 'nothing was recorded');
+  }, () => ({ captureStream: rate => stack.canvas.captureStream(rate) }));
 });

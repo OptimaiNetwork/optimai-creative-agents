@@ -930,7 +930,7 @@ const estimator = await createDepthEstimator({ ort, onProgress: event => show(ev
 const depth = estimator ? await estimator.estimate(pixels) : guessDepth(pixels);
 const clip = createDepthMotionClip({ image: pixels, depth, values: { camera: 'orbit', depth: 'subtle' } });
 const plan = await probeVideoExport({ width: clip.width, height: clip.height });
-const video = await exportCanvasVideo({ plan, canvas: clip.canvas, frames: 120, fps: 30, render: frame => clip.draw(frame, 120) });
+const video = await exportCanvasVideo({ probe: plan, canvas: clip.canvas, frames: 120, fps: 30, render: frame => clip.draw(frame, 120) });
 clip.close();
 ```
 

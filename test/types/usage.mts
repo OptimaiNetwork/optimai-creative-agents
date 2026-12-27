@@ -123,7 +123,7 @@ song.getByteFrequencyData([0, 0], 0);
 export async function exportTransition(files: File[]): Promise<'webcodecs' | 'recorder'> {
   const clip = await createTransitionClip(files, { transition: 'light wipe' }, { width: 1280 });
   const probe = await probeVideoExport({ width: clip.width, height: clip.height, fps: 30, audio: false });
-  const video = await exportCanvasVideo({ probe, canvas: clip.canvas, frames: 72, render: frame => clip.draw(frame, 72) });
+  const video = await exportCanvasVideo({ probe, canvas: clip.canvas, frames: 72, render: frame => clip.draw(frame, 72), finish: { grade: 'warm', print: { look: 'riso', scale: 2 } } });
   clip.close();
   return video.engine;
 }

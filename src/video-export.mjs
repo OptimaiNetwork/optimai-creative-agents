@@ -6,7 +6,7 @@ import { normalizeProgress } from './progress.mjs';
  * the recorder helpers (`chooseRecorderType`, `readMediaForExport`, `waitMediaReady`, `rewindMedia`,
  * `waitForExportSetup`) keep a real-time recording honest: bounded input, a real seek to the start, setup that can
  * be cancelled or time out. Errors carry a `code` so a host can word them itself. No dependencies; the peer is
- * passed in by the host, never imported here.
+ * passed in by the host, never imported here. A `finish` (grade, LUT, print look) loads `gpu-pixels` only when used.
  */
 export const VIDEO_EXPORT_LIMITS = Object.freeze({ maximumSeconds: 300, maximumInputBytes: 64 * 1024 * 1024, maximumOutputBytes: 128 * 1024 * 1024, maximumSide: 4096, maximumFps: 120, setupTimeoutMs: 15_000, seekTimeoutMs: 5_000 });
 /** Recorder MIME types, best first: WebM with VP9 or VP8 and Opus, then MP4, then any WebM. */
@@ -198,9 +198,10 @@ export async function probeVideoExport({ width, height, fps, audio = true, forma
  * Render `frames` canvas frames one by one and encode them to MP4 or WebM with the host's `mediabunny` module.
  * `render(frame, seconds)` draws frame N (it may be async); `audio` is an optional `AudioBuffer` laid from 0 s.
  * Progress follows the shared contract (`prepare` → `frame` N of M → `export`). Cancelling or any failure cancels the
- * output, so a partial file is never returned.
+ * output, so a partial file is never returned. `finish` (`{ grade, lut, amount, print, seed, pixels }`) colours or prints
+ * every frame after `render`, on the graphics card where WebGPU works, without touching `canvas`.
  */
-export async function encodeCanvasVideo({ mediabunny: mb, canvas, render, frames, fps = 30, audio, format = 'mp4', videoCodec, audioCodec, bitrate, audioBitrate = 192_000, keyFrameSeconds = 2, signal, onProgress, maxBytes = VIDEO_EXPORT_LIMITS.maximumOutputBytes } = {}) {
+export async function encodeCanvasVideo({ mediabunny: mb, canvas, render, frames, fps = 30, audio, format = 'mp4', videoCodec, audioCodec, bitrate, audioBitrate = 192_000, keyFrameSeconds = 2, signal, onProgress, maxBytes = VIDEO_EXPORT_LIMITS.maximumOutputBytes, finish } = {}) {
   if (!muxer(mb)) throw fail('muxer-missing', 'Pass the mediabunny module to encode with WebCodecs.');
   if (!canvas || !fn(render)) throw new TypeError('encodeCanvasVideo needs a canvas and a render(frame, seconds) function.');
   const spec = VIDEO_EXPORT_FORMATS[format]; if (!spec) throw new RangeError('format must be mp4 or webm.');
@@ -209,12 +210,15 @@ export async function encodeCanvasVideo({ mediabunny: mb, canvas, render, frames
   const video = videoCodec ?? spec.video[0], sound = audio ? audioCodec ?? spec.audio[0] : null;
   if (!spec.video.includes(video) || (sound && !spec.audio.includes(sound))) throw new RangeError(`${spec.container} cannot carry ${sound && !spec.audio.includes(sound) ? sound : video}.`);
   if (audio && !fn(mb.AudioBufferSource)) throw fail('muxer-missing', 'This mediabunny build has no AudioBufferSource.');
+  finishSettings(finish);
   const progress = event => { try { onProgress?.(normalizeProgress(event)); } catch { /* A host callback never breaks an export. */ } };
   if (signal?.aborted) throw aborted();
   progress({ stage: 'prepare' });
   const output = new mb.Output({ format: format === 'mp4' ? new mb.Mp4OutputFormat() : new mb.WebMOutputFormat(), target: new mb.BufferTarget() });
+  let finisher = null;
   try {
-    const source = new mb.CanvasSource(canvas, { codec: video, bitrate: bitrate ?? defaultBitrate(canvas.width, canvas.height, fps), keyFrameInterval: keyFrameSeconds });
+    finisher = await createVideoFinisher(canvas, finish, { signal });
+    const source = new mb.CanvasSource(finisher?.canvas ?? canvas, { codec: video, bitrate: bitrate ?? defaultBitrate(canvas.width, canvas.height, fps), keyFrameInterval: keyFrameSeconds });
     output.addVideoTrack(source, { frameRate: fps });
     const track = sound ? new mb.AudioBufferSource({ codec: sound, bitrate: audioBitrate }) : null;
     if (track) output.addAudioTrack(track);
@@ -223,6 +227,7 @@ export async function encodeCanvasVideo({ mediabunny: mb, canvas, render, frames
     for (let frame = 0; frame < frames; frame++) {
       if (signal?.aborted) throw aborted();
       await render(frame, frame / fps);
+      await finisher?.apply();
       if (signal?.aborted) throw aborted();
       await source.add(frame / fps, 1 / fps);
       progress({ stage: 'frame', frame: frame + 1, frames });
@@ -239,7 +244,50 @@ export async function encodeCanvasVideo({ mediabunny: mb, canvas, render, frames
     if (output.state !== 'finalized' && output.state !== 'canceled') await Promise.resolve().then(() => output.cancel()).catch(() => {});
     if (cause instanceof VideoExportError || cause?.name === 'AbortError') throw cause;
     const wrapped = fail('encoder-failed', cause?.message ? `The encoder stopped: ${cause.message}` : 'The encoder stopped.'); wrapped.cause = cause; throw wrapped;
-  }
+  } finally { finisher?.close(); }
+}
+
+const FINISH_FIELDS = Object.freeze(['grade', 'lut', 'amount', 'print', 'seed', 'pixels']);
+/** A checked finish, or null when there is nothing to apply (so the export runs exactly as it does without one). */
+function finishSettings(finish) {
+  if (finish === undefined || finish === null) return null;
+  if (typeof finish !== 'object' || Array.isArray(finish)) throw new TypeError('finish must be an object such as { grade, lut, print }.');
+  const unknown = Object.keys(finish).find(key => !FINISH_FIELDS.includes(key));
+  if (unknown) throw new TypeError(`finish has no "${unknown}" setting. Use ${FINISH_FIELDS.join(', ')}.`);
+  if (finish.pixels !== undefined && finish.pixels !== null && !fn(finish.pixels.frame)) throw new TypeError('finish.pixels must be a createGpuPixelProcessor result.');
+  const { grade = null, lut = null, amount = 1, print = null, seed = 0, pixels = null } = finish;
+  return grade === null && lut === null && print === null ? null : { pixels, look: { grade, lut, amount, print, seed } };
+}
+const makeCanvas = (width, height) => {
+  const canvas = globalThis.document?.createElement ? globalThis.document.createElement('canvas') : new OffscreenCanvas(width, height);
+  canvas.width = width; canvas.height = height; return canvas;
+};
+/**
+ * Finishes the frames of an export: draw on `canvas`, call `apply()`, and `finisher.canvas` holds the frame after grade, then LUT,
+ * then print. That canvas is always 2D, so an export carries on when the graphics card is lost and the CPU takes over halfway.
+ * `finish.pixels` shares a `createGpuPixelProcessor` result; without one, a processor is made here and freed by `close()`.
+ * Resolves to null when the finish changes nothing. Failures have the code `finish-failed`.
+ */
+export async function createVideoFinisher(canvas, finish, { signal, createCanvas = makeCanvas } = {}) {
+  const settings = finishSettings(finish);
+  if (!settings) return null;
+  const stopped = cause => {
+    if (signal?.aborted || cause?.name === 'AbortError') return aborted();
+    const error = fail('finish-failed', cause?.message ? `The finish stopped: ${cause.message}` : 'The finish stopped.'); error.cause = cause; return error;
+  };
+  if (signal?.aborted) throw aborted();
+  let pixels = settings.pixels, output;
+  try {
+    pixels ??= await (await import('./gpu-pixels.mjs')).createGpuPixelProcessor();
+    output = createCanvas(canvas.width, canvas.height);
+    if (!output.getContext('2d')) throw new Error('This browser could not prepare the finish canvas.');
+  } catch (cause) { if (!settings.pixels) pixels?.destroy(); throw stopped(cause); }
+  return Object.freeze({
+    canvas: output,
+    get backend() { return pixels.backend; },
+    async apply() { try { await pixels.frame(canvas, { ...settings.look, target: output, width: output.width, height: output.height, signal }); } catch (cause) { throw stopped(cause); } },
+    close() { if (!settings.pixels) pixels.destroy(); output.width = 0; output.height = 0; },
+  });
 }
 
 // Wait `ms` on the host clock; cancelling rejects at once.
@@ -259,13 +307,15 @@ function pause(ms, signal, { set, clear }) {
  * 1/fps of wall-clock time while MediaRecorder writes it. `audio` (an `AudioBuffer`) plays into the recording from
  * frame 0 through a muted Web Audio graph; `audioTracks` adds live tracks instead. Cancelling or any failure stops
  * the recorder and returns no file. The tab must stay visible: hidden tabs slow timers and the clip drifts.
+ * A `finish` slower than one frame is refused before recording starts (`finish-too-slow`).
  */
-export async function recordCanvasVideo({ canvas, render, frames, fps = 30, mimeType, audio, audioTracks = [], bitrate, signal, onProgress, maxBytes = VIDEO_EXPORT_LIMITS.maximumOutputBytes, env = globalThis, timers } = {}) {
+export async function recordCanvasVideo({ canvas, render, frames, fps = 30, mimeType, audio, audioTracks = [], bitrate, signal, onProgress, maxBytes = VIDEO_EXPORT_LIMITS.maximumOutputBytes, env = globalThis, timers, finish } = {}) {
   if (!canvas || !fn(render)) throw new TypeError('recordCanvasVideo needs a canvas and a render(frame, seconds) function.');
   if (!fn(canvas.captureStream) || !fn(env.MediaRecorder)) throw fail('recorder-missing', 'This browser cannot record a canvas.');
   ({ fps } = size({ width: canvas.width, height: canvas.height, fps }));
   if (!Number.isInteger(frames) || frames < 1 || frames / fps > VIDEO_EXPORT_LIMITS.maximumSeconds) throw new RangeError(`frames must be a positive integer covering at most ${VIDEO_EXPORT_LIMITS.maximumSeconds} seconds.`);
   if (!Array.isArray(audioTracks)) throw new TypeError('audioTracks must be an array of MediaStreamTrack.');
+  finishSettings(finish);
   const sound = !!audio || audioTracks.length > 0;
   const type = mimeType ?? (fn(env.MediaRecorder.isTypeSupported) ? chooseRecorderType(value => env.MediaRecorder.isTypeSupported(value), { audio: sound }) : null);
   if (!type) throw fail('recorder-missing', 'This browser has no supported recording format.');
@@ -274,9 +324,10 @@ export async function recordCanvasVideo({ canvas, render, frames, fps = 30, mime
   const timing = clock(timers), now = timers?.now ?? (() => globalThis.performance?.now?.() ?? Date.now());
   if (signal?.aborted) throw aborted();
   progress({ stage: 'prepare' });
-  let stream = canvas.captureStream(0), track = stream.getVideoTracks?.()[0];
+  const finisher = await createVideoFinisher(canvas, finish, { signal }), shown = finisher?.canvas ?? canvas;
+  let stream = shown.captureStream(0), track = stream.getVideoTracks?.()[0];
   const manual = fn(track?.requestFrame);
-  if (!manual) { stream.getTracks?.().forEach(item => item.stop()); stream = canvas.captureStream(fps); track = stream.getVideoTracks?.()[0]; }
+  if (!manual) { stream.getTracks?.().forEach(item => item.stop()); stream = shown.captureStream(fps); track = stream.getVideoTracks?.()[0]; }
   let context, player, recorder;
   try {
     if (audio) {
@@ -298,10 +349,16 @@ export async function recordCanvasVideo({ canvas, render, frames, fps = 30, mime
     recorder.addEventListener('error', event => { failure ??= fail('recorder-failed', event?.error?.message ? `The recorder stopped: ${event.error.message}` : 'The recorder stopped.'); });
     await render(0, 0);
     if (signal?.aborted) throw aborted();
+    // A recording runs in real time: a finish that takes longer than a frame would drift from the sound, so refuse it up front.
+    if (finisher) {
+      let best = Infinity;
+      for (let attempt = 0; attempt < 3 && best > 1000 / fps; attempt++) { const before = now(); await finisher.apply(); best = Math.min(best, now() - before); }
+      if (best > 1000 / fps) throw fail('finish-too-slow', 'This browser records in real time and cannot keep up with this finish. Export without it, or use another browser.');
+    }
     recorder.start(1000); player?.start();
     const started = now();
     for (let frame = 0; frame < frames; frame++) {
-      if (frame) await render(frame, frame / fps);
+      if (frame) { await render(frame, frame / fps); await finisher?.apply(); }
       if (signal?.aborted) throw aborted();
       if (failure) throw failure;
       if (manual) track.requestFrame();
@@ -324,6 +381,7 @@ export async function recordCanvasVideo({ canvas, render, frames, fps = 30, mime
     try { player?.stop(); } catch { /* Never started. */ }
     stream.getTracks?.().forEach(item => item.stop());
     await Promise.resolve(context?.close?.()).catch(() => {});
+    finisher?.close();
   }
 }
 

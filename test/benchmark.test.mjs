@@ -82,3 +82,16 @@ test('the WebGPU group runs on a processor, and the camera-frame case also needs
   assert.ok(calls.filter(c => c[0] === 'read').every(c => c[1] === 1));
   assert.ok(BENCHMARK_OPERATIONS.find(op => op.id === 'gpu-frame-grade-lut').canvas);
 });
+
+test('the export-with-finish case finishes onto one 2D canvas and reads one pixel of it', async () => {
+  globalThis.ImageData ??= class { constructor(data, width, height) { Object.assign(this, { data, width, height }); } };
+  const calls = [], kinds = [];
+  const pixels = { backend: 'webgpu', reason: '', run: async rgba => rgba, print: async rgba => rgba, frame: async (source, options) => { calls.push([source.id, options.target.id, options.grade, options.lut?.size > 1]); } };
+  let made = 0;
+  const createCanvas = (width, height) => { const id = made++; return { id, width, height, getContext: kind => { kinds.push([id, kind]); return { putImageData() {}, drawImage() {}, getImageData() {} }; } }; };
+  const { results: [result] } = await runBenchmarks({ now: clock(), ...quick, only: ['gpu-export-finish'], pixels, createCanvas });
+  assert.equal(result.error, undefined); assert.equal(result.runs, 3);
+  assert.equal(made, 4, 'source, camera target, probe and one finish canvas');
+  assert.deepEqual(calls, Array(3).fill([0, 3, 'warm', true]));
+  assert.ok(kinds.filter(([id]) => id === 3).every(([, kind]) => kind === '2d'));
+});

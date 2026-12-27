@@ -1,3 +1,5 @@
+import type { CubeLut } from './lut.mjs';
+import type { GpuFrameOptions, GpuPixelProcessor } from './gpu-pixels.mjs';
 import type { ProgressEvent } from './progress.mjs';
 /**
  * Video export for canvas agents: probe the best local path, encode frame by frame with WebCodecs through the
@@ -11,7 +13,7 @@ export type ExportVideoCodec = 'avc' | 'vp9' | 'vp8' | 'av1' | 'hevc';
 export type ExportAudioCodec = 'aac' | 'opus';
 export type VideoExportFormat = Readonly<{ container: VideoContainer; mime: string; extension: VideoContainer; video: readonly ExportVideoCodec[]; audio: readonly ExportAudioCodec[] }>;
 export declare const VIDEO_EXPORT_FORMATS: Readonly<Record<VideoContainer, VideoExportFormat>>;
-export type VideoExportErrorCode = 'setup-timeout' | 'source-unavailable' | 'source-too-large' | 'source-empty' | 'media-error' | 'media-timeout' | 'seek-error' | 'seek-timeout' | 'muxer-missing' | 'encoder-failed' | 'output-too-large' | 'recorder-missing' | 'recorder-failed' | 'audio-missing' | 'unsupported';
+export type VideoExportErrorCode = 'setup-timeout' | 'source-unavailable' | 'source-too-large' | 'source-empty' | 'media-error' | 'media-timeout' | 'seek-error' | 'seek-timeout' | 'muxer-missing' | 'encoder-failed' | 'output-too-large' | 'recorder-missing' | 'recorder-failed' | 'audio-missing' | 'finish-failed' | 'finish-too-slow' | 'unsupported';
 /** An export failure with a stable `code`; `message` is a plain English default a host may replace. */
 export declare class VideoExportError extends Error {
   constructor(code: VideoExportErrorCode, message: string);
@@ -58,6 +60,25 @@ export type VideoExportPlan = Readonly<{
   reason: null | 'muxer-missing' | 'webcodecs-missing' | 'codec-missing';
 }>;
 export declare function probeVideoExport(options?: { width?: number; height?: number; fps?: number; audio?: boolean; format?: 'auto' | VideoContainer; bitrate?: number; mediabunny?: MediabunnyLike | null; env?: object }): Promise<VideoExportPlan>;
+/** Colour or print every exported frame, in the order grade → LUT → print. An empty finish changes nothing. */
+export type VideoFinish = Pick<GpuFrameOptions, 'grade' | 'print' | 'seed'> & {
+  /** From `parseCubeLut`, `createLut` or `filmLut`. */
+  lut?: CubeLut | null;
+  /** LUT mix, 0–1 (1). */
+  amount?: number;
+  /** A shared `createGpuPixelProcessor` result; without one, the export makes its own and frees it. */
+  pixels?: GpuPixelProcessor | null;
+};
+export type VideoFinisher = Readonly<{
+  /** The finished frame, on a 2D canvas the size of the source. */
+  canvas: HTMLCanvasElement | OffscreenCanvas;
+  readonly backend: 'webgpu' | 'cpu';
+  /** Finish what is on the source canvas now. */
+  apply(): Promise<void>;
+  close(): void;
+}>;
+/** The finish step on its own, for a host with its own encoder; null when the finish changes nothing. */
+export declare function createVideoFinisher(canvas: HTMLCanvasElement | OffscreenCanvas, finish?: VideoFinish | null, options?: { signal?: AbortSignal; createCanvas?: (width: number, height: number) => HTMLCanvasElement | OffscreenCanvas }): Promise<VideoFinisher | null>;
 export type EncodedVideo = Readonly<{ engine: 'webcodecs'; blob: Blob; mime: string; container: VideoContainer; extension: VideoContainer; videoCodec: ExportVideoCodec; audioCodec: ExportAudioCodec | null; frames: number; fps: number; duration: number; bytes: number }>;
 export declare function encodeCanvasVideo(options: {
   mediabunny: MediabunnyLike;
@@ -76,6 +97,8 @@ export declare function encodeCanvasVideo(options: {
   signal?: AbortSignal;
   onProgress?: (event: ProgressEvent) => void;
   maxBytes?: number;
+  /** Applied to every frame after `render`, on the graphics card where WebGPU works. */
+  finish?: VideoFinish | null;
 }): Promise<EncodedVideo>;
 export type RecordedVideo = Readonly<{ engine: 'recorder'; blob: Blob; mime: string; container: VideoContainer; extension: VideoContainer; videoCodec: null; audioCodec: null; frames: number; fps: number; duration: number; bytes: number }>;
 export type CanvasVideoOptions = {
@@ -90,6 +113,8 @@ export type CanvasVideoOptions = {
   signal?: AbortSignal;
   onProgress?: (event: ProgressEvent) => void;
   maxBytes?: number;
+  /** Applied to every frame after `render`, on the graphics card where WebGPU works. */
+  finish?: VideoFinish | null;
 };
 /** Real-time MediaRecorder fallback with the same render contract; the tab must stay visible. */
 export declare function recordCanvasVideo(options: CanvasVideoOptions & {

@@ -9,6 +9,7 @@ import { computeFocusMap } from './smart-crop.mjs';
 import { dominantColors } from './color.mjs';
 import { compareOutputs } from './compare.mjs';
 import { fitTitle } from './typeset.mjs';
+import { createVideoFinisher } from './video-export.mjs';
 
 export const BENCHMARK_LIMITS = Object.freeze({ minSide: 16, maxSide: 4096, minMs: 20, maxMs: 10_000, maxRuns: 1000 });
 export const BENCHMARK_DEFAULTS = Object.freeze({ width: 1024, height: 576, warmup: 2, minRuns: 5, maxRuns: 60, budgetMs: 400 });
@@ -56,6 +57,8 @@ const gpuGroup = [
   ['gpu-print-bayer', 'WebGPU · print ordered dither', ({ a, w, h, pixels }) => pixels.print(copy(a), w, h, { look: 'bayer', scale: 1 })],
   // A camera frame: canvas → card → canvas with no read-back of the frame; the 1 px read waits for the card to finish.
   ['gpu-frame-grade-lut', 'WebGPU · camera frame grade + LUT to canvas (+1 px readback)', async ({ pixels, frame }) => { await pixels.frame(frame.source, { target: frame.target, grade: 'warm', lut: filmLut('matte') }); frame.probe.drawImage(frame.target, 0, 0, 1, 1, 0, 0, 1, 1); frame.probe.getImageData(0, 0, 1, 1); }, true],
+  // What a finish adds to each exported frame: canvas → card → the encoder's 2D canvas.
+  ['gpu-export-finish', 'WebGPU · export frame with a grade + LUT finish', async ({ pixels, frame }) => { frame.finisher ??= await createVideoFinisher(frame.source, { grade: 'warm', lut: filmLut('matte'), pixels }, { createCanvas: frame.createCanvas }); await frame.finisher.apply(); frame.probe.drawImage(frame.finisher.canvas, 0, 0, 1, 1, 0, 0, 1, 1); frame.probe.getImageData(0, 0, 1, 1); }, true],
 ].map(([id, title, run, canvas = false]) => ({ id, title, group: 'gpu', perPixel: true, run, ...(canvas ? { canvas } : {}) }));
 const textOp = { id: 'fit-title', title: 'Typeset · fit a title', group: 'text', perPixel: false, run: () => fitTitle(TITLE, { measure, width: 900, height: 400, maxSize: 160, minSize: 12 }) };
 const canvasGroup = [
@@ -112,7 +115,7 @@ export async function runBenchmarks({ now, createCanvas, pixels = null, only, si
       if (op.canvas && !frame) {
         const source = createCanvas(w, h);
         source.getContext('2d').putImageData(new ImageData(copy(a), w, h), 0, 0);
-        frame = { source, target: createCanvas(w, h), probe: createCanvas(1, 1).getContext('2d', { willReadFrequently: true }) };
+        frame = { source, target: createCanvas(w, h), probe: createCanvas(1, 1).getContext('2d', { willReadFrequently: true }), createCanvas };
       }
       if (op.group === 'canvas' && !context) {
         const canvas = createCanvas(w, h), source = createCanvas(w, h), image = new ImageData(copy(a), w, h);
