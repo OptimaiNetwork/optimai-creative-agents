@@ -92,7 +92,7 @@ test('llms.txt is current and maps every public subpath, guide and template', as
   assert.equal(text, buildLlmsTxt(inputs), 'Run `npm run llms` after changing exports, declarations, docs or the catalog.');
   assert.match(text, /^# OptimAI Creative Agents\n\n> /);
   assert.ok(text.includes(`version ${inputs.pkg.version}`));
-  for (const subpath of Object.keys(inputs.pkg.exports)) assert.ok(text.includes(`[\`${inputs.pkg.name}${subpath === '.' ? '' : subpath.slice(1)}\`]`), `llms.txt lists ${subpath}.`);
+  for (const subpath of Object.keys(inputs.pkg.exports)) assert.ok(text.includes(`[\`${subpath === '.' ? inputs.pkg.name : subpath.slice(2)}\`]`), `llms.txt lists ${subpath}.`);
   for (const agent of AGENT_CATALOG) assert.ok(text.includes(`\`${agent.id}\``), `llms.txt lists ${agent.id}.`);
   for (const [, link] of text.matchAll(/\]\(([^)]+)\)/g)) await read(link);
   assert.ok(!/frontend\/|backend\/|\.\.\//.test(text), 'llms.txt links only inside the kit.');

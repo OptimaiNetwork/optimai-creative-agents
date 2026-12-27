@@ -69,7 +69,7 @@ These eight templates use shared public engines rather than preparing direction 
 | Scene Lighting | `scene-lighting` | `3d:scene` | Architectural scene with adjustable key light, atmosphere and camera framing; same real scene engine |
 | Camera Stage | `camera-stage` | `camera:effects` | Local webcam or selected image/video filters, with optional tracked halo; canvas output |
 | Avatar Stage | `avatar-stage` | `camera:avatar` | Original procedural 3D avatar driven by local face geometry/blendshapes, or an animated demo |
-| Sound Canvas | `music-reactive` | `music:reactive` | Four original looks driven by a selected song's analyser data; still PNG or host-recorded visualizer |
+| Sound Canvas | `music-reactive` | `music:reactive` | Four original looks driven by a selected song's analyser data, with optional timed lyrics (`.lrc`, `.srt`); still PNG or host-recorded visualizer |
 | Frame Sculpture | `frame-sculpture` | `frame:sculpture` | Real frames sampled from a short local clip, arranged as an interactive 2.5D sculpture; PNG, turntable video and composition record |
 | Vertical Reframe | `vertical-reframe` | `frame:reframe` | A landscape clip reframed to 9:16, 4:5 or 1:1, following the subject (or holding one crop per shot) and cutting cleanly at shot changes; a source-and-crop preview beside the result, and an MP4/WebM export with the source sound where the browser can carry it |
 | Perfect Loop | `perfect-loop` | `frame:loop` | The stretch of a clip (short 0.8–3 s, medium 2–6 s or long 4–10 s) that repeats without a visible jump, scored on picture and motion; a crossfade only when the seam needs one, the seam marked on a timeline, and a silent MP4/WebM loop export |

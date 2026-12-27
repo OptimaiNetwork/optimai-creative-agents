@@ -164,6 +164,11 @@
       "import": "./src/palette.mjs",
       "default": "./src/palette.mjs"
     },
+    "./lyrics": {
+      "types": "./src/lyrics.d.mts",
+      "import": "./src/lyrics.mjs",
+      "default": "./src/lyrics.mjs"
+    },
     "./safe-zone": {
       "types": "./src/safe-zone.d.mts",
       "import": "./src/safe-zone.mjs",

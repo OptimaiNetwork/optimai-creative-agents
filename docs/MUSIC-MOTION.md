@@ -82,6 +82,27 @@ requestAnimationFrame(function tick(now) {
 
 `estimateTempo(onsetTimesMs)`, `logBandSpectrum` and `spectralFlux` expose the pure steps. To check that an edit cuts on the beat, pass the tracker's beat times to `checkCutAlignment` in `verify`.
 
+### Lyrics on the beat (`lyrics`)
+
+`parseLyrics` reads an `.lrc` or `.srt` file, from text or bytes, and every exported frame can carry the words:
+
+```js
+import { describeLyrics, parseLyrics } from '@optimai/creative-agents/lyrics';
+import { createMusicReactiveRenderer } from '@optimai/creative-agents/music-reactive';
+
+const lyrics = parseLyrics(await file.arrayBuffer());
+describeLyrics(lyrics, { duration: song.duration }); // "24 lines, 0:12 to 3:05."
+const renderer = createMusicReactiveRenderer(song, { look: 'aurora', lyrics, lyricsOffset: 0.2 }); // 0.2 s later
+```
+
+- **Files.** LRC with repeated times, `[offset:]`, `[ti:]`, `[ar:]` and `<mm:ss.xx>` word times; SRT with its styling tags dropped. Lines at the same time, such as a translation, share the screen. At most 256 KB, 2,000 lines and 240 characters a line. A file is refused rather than guessed at: a `LyricsError` has a `code` and the `line`.
+- **Timing.** A line appears dimmed, and its words light up on the beats nearest their turn. Without a tempo they keep an even pace, and word times in the file always win. A line without word times is not aligned to the singing.
+- **Flashes.** A word brightens once and never dims again, and lines start at least a third of a second apart, so text goes on and off at most three times a second. A line with no room is skipped (`track.skipped`). The beat swells the current word without changing its brightness.
+- **Calm motion.** With `reducedMotion`, whole lines appear at once and nothing swells.
+- **Layout.** `layoutCaption` balances the lines inside a box and picks an ink, with a scrim when needed, that keeps 4.5:1 over every color in `surfaces`. In a portrait frame the words stay clear of the `vertical` [safe zone](./runtimes.md#safe-zones). Right-to-left lines, and scripts without spaces, light a line at a time.
+
+For a live preview, make one track and pass its frame on: `renderMusicReactiveFrame(ctx, { ...frameOptions, lyrics: track.at(audio.currentTime, pump.take()) })`, where `track = createLyricsTrack(lyrics, { offset, reducedMotion })`. `drawLyrics` draws the same frame over any canvas.
+
 ## Frame Sculpture (`frame-sculpture`)
 
 The `frame/sculpture` workspace extracts up to twelve actual frames from selected video and arranges them as textured planes. It is explicitly a **2.5D composition, not 3D reconstruction**. Local MP4/WebM/MOV/M4V clips are decoded using the browser's installed codecs; PNG/JPEG/WebP stills become one plane. Animated GIF extraction is unsupported. Source files are limited to 64 MB and video to 60 seconds; textures are reduced to a 768-pixel edge.

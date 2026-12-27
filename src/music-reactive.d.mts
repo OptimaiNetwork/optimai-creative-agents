@@ -1,4 +1,5 @@
 import type { OfflineAudioSource } from './offline-analyser.mjs';
+import type { Lyrics, LyricsFrame } from './lyrics.mjs';
 export type MusicReactiveLook = 'orbital' | 'ribbons' | 'spectrum' | 'aurora';
 export const MUSIC_REACTIVE_LOOKS: readonly Readonly<{ id: MusicReactiveLook; title: string; description: string }>[];
 export const MUSIC_REACTIVE_LIMITS: Readonly<{ bands: 48; maxFrequencyBins: 16384; maxDimension: 4096; maxPixels: 8388608 }>;
@@ -23,10 +24,12 @@ export interface MusicReactiveFrame {
   bands?: readonly number[];
   /** Beat pulse 0–1 (see beat-tracker). Swells geometry only; ignored with reducedMotion. */
   pulse?: number;
+  /** Words on screen, from `createLyricsTrack(lyrics).at(time, beat)`. */
+  lyrics?: LyricsFrame | null;
 }
 /** Draws a bounded frame and restores caller canvas state. No network or timers. */
 export function renderMusicReactiveFrame(ctx: CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D, options: MusicReactiveFrame): void;
-export type MusicReactiveRendererOptions = Partial<Omit<MusicReactiveFrame, 'time' | 'energy' | 'bass' | 'treble' | 'bands' | 'pulse'>> & {
+export type MusicReactiveRendererOptions = Partial<Omit<MusicReactiveFrame, 'time' | 'energy' | 'bass' | 'treble' | 'bands' | 'pulse' | 'lyrics'>> & {
   /** Video frame rate, above 0 and at most 120. Default 30. */
   fps?: number;
   /** Analyser FFT size. Default 2048, like the live preview. */
@@ -35,6 +38,10 @@ export type MusicReactiveRendererOptions = Partial<Omit<MusicReactiveFrame, 'tim
   beatSync?: boolean;
   /** How often the beat tracker samples between frames, 1–240 Hz. Default 60, like a preview that pumps every animation frame. */
   beatHz?: number;
+  /** Timed words from `parseLyrics`, drawn into every frame. */
+  lyrics?: Lyrics | null;
+  /** Seconds to show them later (negative: sooner), ±10. */
+  lyricsOffset?: number;
 };
 export type MusicReactiveRenderer = Readonly<{
   /** Song length in seconds. */ duration: number; fps: number; sampleRate: number;

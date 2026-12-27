@@ -226,7 +226,7 @@ export function describeAgentOutput(id, values = {}, details = {}) {
   const video = details.media === 'video';
   if (key === 'music:reactive') {
     const head = `${tool.title} ${video ? 'music visualizer video' : 'cover frame'}${quote(values.title) ? ` for ${quote(values.title)}` : ''}${text(values.artist) ? ` by ${text(values.artist)}` : ''}${size(details)}`;
-    return finish(head, [text(values.look) && `${text(values.look)} look`, text(values.ratio), !reduced && Number.isFinite(values.intensity) && `motion intensity ${percent(values.intensity <= 1 ? values.intensity * 100 : values.intensity)}`, reduced ? 'calm still composition for reduced motion' : values.beatSync === false ? '' : video && 'shapes swell on the beat']);
+    return finish(head, [text(values.look) && `${text(values.look)} look`, text(values.ratio), !reduced && Number.isFinite(values.intensity) && `motion intensity ${percent(values.intensity <= 1 ? values.intensity * 100 : values.intensity)}`, reduced ? 'calm still composition for reduced motion' : values.beatSync === false ? '' : video && 'shapes swell on the beat', values.lyrics === true && 'timed lyrics on screen']);
   }
   if (key === 'frame:sculpture') {
     const count = Number.isInteger(details.frames) ? details.frames : null;

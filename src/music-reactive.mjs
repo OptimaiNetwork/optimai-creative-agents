@@ -9,6 +9,7 @@
  */
 import { createOfflineAnalyser } from './offline-analyser.mjs';
 import { createAnalyserPump, createBeatTracker } from './beat-tracker.mjs';
+import { createLyricsTrack, drawLyrics } from './lyrics.mjs';
 export const MUSIC_REACTIVE_LOOKS = Object.freeze([
   Object.freeze({ id: 'orbital', title: 'Orbital bloom', description: 'Luminous orbit rings expand with the low end.' }),
   Object.freeze({ id: 'ribbons', title: 'Silk ribbons', description: 'Flowing contours turn your sound into a living sculpture.' }),
@@ -210,6 +211,8 @@ function aurora(ctx, s) {
   }
 }
 
+/** The darkest backdrop and the brightest stroke any look draws: lyrics stay readable over both. */
+const LYRIC_SURFACES = ['#06090e', '#d8f783'];
 const plainText = value => typeof value === 'string' ? Array.from(value.replace(/[\u0000-\u001f\u007f]/g, ' ').trim()).slice(0, 120).join('') : '';
 function caption(ctx, width, height, title, artist) {
   if (!title && !artist) return;
@@ -245,6 +248,8 @@ function caption(ctx, width, height, title, artist) {
  * suitable for a still export. No strobes, flashing backgrounds, or frame noise.
  * Optional pulse (0–1, e.g. from beat-tracker) swells geometry on the beat; it
  * never changes colour or brightness, and reduced motion ignores it.
+ * Optional lyrics is a frame from createLyricsTrack().at(time, beat); its words
+ * still change line by line under reduced motion, without the swell.
  * Work is fixed/bounded and caller state is restored even if drawing throws.
  */
 export function renderMusicReactiveFrame(ctx, options = {}) {
@@ -271,6 +276,7 @@ export function renderMusicReactiveFrame(ctx, options = {}) {
     backdrop(ctx, width, height, look);
     ({ orbital: orbit, ribbons, spectrum, aurora })[look](ctx, settings);
     caption(ctx, width, height, plainText(options.title), plainText(options.artist));
+    if (options.lyrics) drawLyrics(ctx, options.lyrics, { width, height, pulse: settings.pulse, surfaces: LYRIC_SURFACES });
   } finally { ctx.restore(); }
 }
 
@@ -281,14 +287,16 @@ export function renderMusicReactiveFrame(ctx, options = {}) {
  * the smoothing and beats again, and redrawing the last frame repeats it. The beat tracker is sampled at
  * `beatHz` (default 60, like a live preview that pumps every animation frame) between frames, so a 30 fps export
  * keeps fast songs at full tempo. `frame` options are those of `renderMusicReactiveFrame` (look, intensity, title,
- * artist, reducedMotion; width/height default to the canvas).
+ * artist, reducedMotion; width/height default to the canvas). `lyrics` (from parseLyrics) are drawn into every
+ * frame, `lyricsOffset` seconds later (or sooner when negative), lighting up on the same beats.
  */
-export function createMusicReactiveRenderer(audio, { fps = 30, fftSize = 2048, beatSync = true, beatHz = 60, ...frame } = {}) {
+export function createMusicReactiveRenderer(audio, { fps = 30, fftSize = 2048, beatSync = true, beatHz = 60, lyrics = null, lyricsOffset = 0, ...frame } = {}) {
   if (typeof fps !== 'number' || !Number.isFinite(fps) || fps <= 0 || fps > 120) throw new RangeError('Frame rate must be above 0 and at most 120.');
   if (typeof beatHz !== 'number' || !Number.isFinite(beatHz) || beatHz < 1 || beatHz > 240) throw new RangeError('Beat sampling rate must be 1 to 240 Hz.');
   const analyser = createOfflineAnalyser(audio, { fftSize, smoothingTimeConstant: 0 });
   const bytes = new Uint8Array(analyser.frequencyBinCount), analysis = { sampleRate: analyser.sampleRate, fftSize }, steps = Math.max(1, Math.ceil(beatHz / fps - 1e-9));
-  let previous = null, beats = null, pump = null, pulse = 0, last = -1;
+  const track = lyrics && createLyricsTrack(lyrics, { offset: lyricsOffset, reducedMotion: frame.reducedMotion === true });
+  let words = null, previous = null, beats = null, pump = null, pulse = 0, last = -1;
   return Object.freeze({
     duration: analyser.duration, fps, sampleRate: analyser.sampleRate, frames: Math.max(1, Math.ceil(analyser.duration * fps - 1e-9)),
     draw(ctx, index) {
@@ -296,19 +304,21 @@ export function createMusicReactiveRenderer(audio, { fps = 30, fftSize = 2048, b
       const seconds = index / fps;
       if (index !== last) {
         if (index < last) { previous = null; beats = pump = null; analyser.reset(); }
+        let beat = null;
         if (beatSync) {
           if (!beats) { beats = createBeatTracker(analysis); pump = createAnalyserPump(analyser, beats, { bytes }); }
           beats.reducedMotion = frame.reducedMotion === true;
           // Sub-steps between consecutive frames; the last one is this frame's time, so `bytes` ends on it.
           const from = index === last + 1 && index > 0 ? 1 : steps;
           for (let step = from; step <= steps; step++) pump.sample((index - 1 + step / steps) / fps * 1000);
-          pulse = pump.latest.pulse;
+          beat = pump.take(); pulse = beat.pulse;
         } else { analyser.getByteFrequencyData(bytes, seconds); pulse = 0; }
         const target = extractMusicReactiveFeatures(bytes, analysis);
         previous = smoothMusicReactiveFeatures(previous, target, previous ? 1000 / fps : 0);
+        if (track) words = track.at(seconds, beat);
         last = index;
       }
-      renderMusicReactiveFrame(ctx, { width: ctx.canvas?.width, height: ctx.canvas?.height, ...frame, time: seconds, ...previous, pulse });
+      renderMusicReactiveFrame(ctx, { width: ctx.canvas?.width, height: ctx.canvas?.height, ...frame, time: seconds, ...previous, pulse, ...(words ? { lyrics: words } : {}) });
     },
   });
 }

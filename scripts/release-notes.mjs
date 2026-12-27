@@ -121,12 +121,13 @@ const llmsRules = pkg => [
   'How to work with this SDK:', '',
   '- A recipe is a portable v1 JSON manifest: a reviewed template ID, approved setting values and a creative brief. It never carries code, model URLs or credentials.',
   '- Scaffold with `npm run create`, validate with `node scripts/verify.mjs path/to/agent.json`, and run `npm test` before proposing a change.',
-  '- Import the public subpaths below; each has a `.d.mts` declaration beside it. Other files are internal. `npm run mcp` starts the local stdio MCP adapter.',
+  `- Import the public subpaths below as \`${pkg.name}/<name>\`; each has a \`.d.mts\` declaration beside it. Other files are internal. \`npm run mcp\` starts the local stdio MCP adapter.`,
   `- Optional peers are pinned: ${Object.entries(pkg.peerDependencies ?? {}).map(([name, version]) => `\`${name}@${version}\``).join(', ')}. Canvas, catalog, color, crop, verify and beat modules need none.`,
   '- Selected media stays on the device. Generation, accounts and billing belong to the host, not this SDK.', '',
 ];
 const llmsTemplates = catalog => catalogGroups(catalog).map(([label, agents]) => `- ${label[0].toUpperCase()}${label.slice(1)} (${agents.length}): ${agents.map(agent => `\`${agent.id}\``).join(', ')}`);
-const subpathName = (pkg, subpath) => `${pkg.name}${subpath === '.' ? '' : subpath.slice(1)}`;
+/** The root keeps the package name; every other subpath is listed by its short name, as the rules above explain. */
+const subpathName = (pkg, subpath) => subpath === '.' ? pkg.name : subpath.slice(2);
 
 /** Apply `change` to every line outside fenced code blocks. */
 const outsideFences = (markdown, change) => {
@@ -210,7 +211,7 @@ export function buildLlmsFullTxt({ pkg, declarations, docs, skill, contract = AG
     if (typeof target === 'string') return [`### \`${name}\``, '', `JSON Schema: [${target.slice(2)}](${target.slice(2)}).`, ''];
     const source = (declarations[target.types] ?? fail(`Missing declaration ${target.types}.`)).trim();
     if (source.includes('```')) fail(`${target.types} cannot be inlined: it contains a code fence.`);
-    return [`### \`${name}\``, '', `Declared in \`${target.types.slice(2)}\`, implemented in \`${target.import.slice(2)}\`.`, '', '```ts', source, '```', ''];
+    return [`### \`${name}\``, '', '```ts', source, '```', ''];
   });
   const guides = Object.entries(docs).flatMap(([path, text]) => [`<!-- ${path} -->`, '', embedGuide(guideForFull(path, text), path), '']);
   const recipe = skill ? ['## Building a recipe', '', `<!-- ${LLMS_SKILL} -->`, '', embedGuide(skill.replace(/^---\n[\s\S]*?\n---\n/, ''), LLMS_SKILL), ''] : [];
@@ -220,7 +221,7 @@ export function buildLlmsFullTxt({ pkg, declarations, docs, skill, contract = AG
     ...llmsRules(pkg),
     '## Templates', '', ...llmsTemplates(catalog), '',
     ...recipe,
-    '## Declarations', '', ...modules,
+    '## Declarations', '', `\`${pkg.name}/<name>\` is declared in \`src/<name>.d.mts\` and implemented in \`src/<name>.mjs\`; the package root is \`src/index\`.`, '', ...modules,
     '## Guides', '', ...guides,
   ].join('\n');
 }

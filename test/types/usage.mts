@@ -22,6 +22,7 @@ import { createOfflineAnalyser } from '@optimai/creative-agents/offline-analyser
 import { exportCanvasVideo, probeVideoExport } from '@optimai/creative-agents/video-export';
 import { createTransitionClip } from '@optimai/creative-agents/canvas-lab';
 import { createMusicReactiveRenderer } from '@optimai/creative-agents/music-reactive';
+import { createLyricsTrack, parseLyrics } from '@optimai/creative-agents/lyrics';
 import { FRAME_SCULPTURE_TURNTABLE, type FrameSculptureController } from '@optimai/creative-agents/frame-sculpture';
 import { safeZoneOverlays, type SafeZonePreset } from '@optimai/creative-agents/safe-zone';
 import { checkSafeZone } from '@optimai/creative-agents/verify';
@@ -261,3 +262,10 @@ export function printPaperAndScreen(rgba: Uint8ClampedArray, width: number, heig
   resolvePrint({ dot: 'square' });
   return `${settings.misregister ?? 'natural'} ${cos + sin}`;
 }
+
+// Timed lyrics: a parsed file goes to the renderer, a track's frame to a live canvas.
+const timed = parseLyrics('[00:01.00]Hold on');
+export const lyricFrame = createLyricsTrack(timed, { offset: -0.2 }).at(1.2, { beat: true, locked: true, bpm: 120 });
+export const lyricVideo = (song: AudioBuffer) => createMusicReactiveRenderer(song, { lyrics: timed, lyricsOffset: 0.2 });
+// @ts-expect-error lyrics files are .lrc or .srt
+parseLyrics('WEBVTT', { format: 'vtt' });
