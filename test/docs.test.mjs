@@ -72,5 +72,25 @@ test('every subpath added since 0.5 is on exactly one What’s new page, or anno
   const announced = (await Promise.all(pages.map(name => read(`docs/${name}`)))).join('\n') + unreleased;
   for (const [peer, version] of Object.entries(pkg.peerDependencies)) if (!['@mlc-ai/web-llm', '@mediapipe/tasks-vision', 'three'].includes(peer)) assert.ok(announced.includes(`${peer}@${version}`), `${peer}@${version} is a peer added since 0.5: name it on a What's new page or under Unreleased.`);
   assert.ok(page.includes('`onnxruntime-web@1.31.1`') && page.includes('`@sparkjsdev/spark@2.4.0`'));
-  for (const link of [(await read('README.md')), (await read('docs/release-and-feature.md'))]) assert.ok(link.includes('whats-new-0.6.md'));
+  assert.equal([...listed.values()].filter(name => name === 'whats-new-0.7.md').length, 7, 'SDK 0.7.0 added 7 subpaths.');
+  const guide = await read('docs/release-and-feature.md');
+  for (const name of pages) assert.ok(guide.includes(`(./${name})`), `The release guide links ${name}.`);
+  assert.ok((await read('README.md')).includes(`docs/${pages.at(-1)}`), 'README links the newest What\u2019s new page.');
+});
+
+test('the 2026 page has one row for every 2026 release, in order, with true numbers', async () => {
+  const page = await read('docs/2026-in-review.md'), pkg = JSON.parse(await read('package.json'));
+  const rows = [...page.matchAll(/^\| (\d+\.\d+\.\d+) \| (\d{4}-\d{2}-\d{2}) \| (\d+) \| (\S+) \| (\d+) \| \S.* \|$/gm)].map(match => match.slice(1));
+  const released = [...(await read('CHANGELOG.md')).matchAll(/^## (\d+\.\d+\.\d+) \u2014 (2026-\d{2}-\d{2})$/gm)].map(match => match.slice(1)).reverse();
+  assert.deepEqual(rows.map(row => row.slice(0, 2)), released);
+  // Each release summary states the same template count and contract.
+  const guide = await read('docs/release-and-feature.md');
+  for (const [version, date, templates, contract] of rows) {
+    const summary = new RegExp(`^## SDK ${version.replaceAll('.', '\\.')}\\n\\nReleased ${date} with workspace contract ([\\d.]+)\\. The catalog has (\\d+) templates`, 'm').exec(guide);
+    if (summary) assert.deepEqual([summary[2], summary[1]], [templates, contract], version);
+  }
+  const [version, date, templates, contract, entries] = rows.at(-1), [first] = rows;
+  if (pkg.version === version) assert.deepEqual([Number(templates), contract, Number(entries)], [AGENT_CATALOG.length, AGENT_WORKSPACE_CONTRACT_VERSION, Object.keys(pkg.exports).length]);
+  assert.ok(page.includes(`By ${version}, on ${date}, it had grown from ${first[2]} templates and ${first[4]} package entry points to ${templates} and ${entries}.`));
+  assert.ok((await read('README.md')).includes('docs/2026-in-review.md') && (await read('docs/README.md')).includes('./2026-in-review.md'));
 });

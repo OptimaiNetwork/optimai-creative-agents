@@ -21,7 +21,7 @@ Build image workspaces, design utilities, story treatments and creative workflow
 
 ## What works today
 
-Version `0.6.0` contains **42 agent templates**. They expose different kinds of capability; a production brief and an executed image processor have different outputs. New in this version: [what's new in 0.6](./docs/whats-new-0.6.md).
+Version `0.7.0` contains **42 agent templates**. They expose different kinds of capability; a production brief and an executed image processor have different outputs. New in this version: [what's new in 0.7](./docs/whats-new-0.7.md). The year so far: [what we built in 2026](./docs/2026-in-review.md).
 
 | Capability | Agents | What you receive | Setup |
 | --- | ---: | --- | --- |

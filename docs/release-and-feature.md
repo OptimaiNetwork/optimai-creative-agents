@@ -70,6 +70,8 @@ npm run release:notes -- 1.0.0
 
 The command moves everything under `## Unreleased` in [CHANGELOG.md](../CHANGELOG.md) into a `## x.y.z — YYYY-MM-DD` section (today's local date by default) and leaves an empty `Unreleased`. In the same step it bumps `package.json` (the MCP adapter's `serverInfo.version` reads it), the README's version line, adds an `## SDK x.y.z` summary below with the bold lead of each changelog bullet, and regenerates [`llms.txt`](../llms.txt). It refuses an empty `Unreleased`, a version that does not move forward, an existing section or an invalid date, and plans every file before writing any.
 
+A minor release that adds subpaths also needs a `docs/whats-new-x.y.md` page listing them, linked from the README and its summary below.
+
 Then review the diff, run `npm test` and `npm run verify`, commit, and tag the commit `vx.y.z` yourself. `test/docs.test.mjs` fails if a living document names another version.
 
 Run `npm run llms` after changing exports, declarations, guides, the recipe skill or the catalog between releases; it writes `llms.txt` (the short map) and `llms-full.txt` (every declaration, the [recipe skill](../skills/build-a-recipe/SKILL.md) and every guide inlined, with headings nested and links rebased to the package root). `node scripts/release-notes.mjs --check` (and the test suite) report either file when it is stale, and a release regenerates both.
@@ -82,6 +84,19 @@ npm run typecheck
 ```
 
 The gate compiles every declaration listed in `package.json` `exports` under `strict`, together with [`test/types/usage.mts`](../test/types/usage.mts), a consumer sample that imports each module by package name. Its `@ts-expect-error` lines are mistakes the declarations must keep rejecting (a recipe granting itself network access, an unguarded unknown template), so a declaration that loosens fails the gate. Optional peers are stubbed in [`test/types/optional-peers.d.ts`](../test/types/optional-peers.d.ts), so nothing else is installed. The compiler is a tool, not a dependency: the script uses `TYPESCRIPT_DIR`, the `.cache/typecheck` folder (gitignored) or an install in a parent folder, and prints the command above when it finds none. CI pins 5.9.3. `test/types.test.mjs` also fails when a module exports a name its declaration does not, and runs the gate whenever a compiler is available.
+
+## SDK 0.7.0
+
+Released 2026-12-28 with workspace contract 1.6. The catalog has 42 templates: 12 canvas, 3 browser vision, 5 writing, 8 interactive and 14 guided entries. Portable v1 manifests and saved recipe fields stay compatible.
+
+- **Video:** Make a vertical video from a landscape clip in the Vertical Reframe workspace; Turn a landscape clip into a vertical one that follows the subject; Make a clip loop forever with Perfect Loop; Give an exported video the finish you see in Camera Effects
+- **Music:** Put a song's lyrics in its video, lit up on the beat
+- **Looks and titles:** Choose the paper and the screen in Print Shop; Keep titles out from under the app's buttons; Camera looks are the same in every browser
+- **Work everyone can see:** See your work the way color-blind viewers do, and catch what they would miss; Give creators one Calm motion switch that stays set
+- **Batches and run history:** Apply one recipe to a whole folder of pictures; Keep the run strip when the page reloads; Keep a run history for songs and clips, and keep it across a reload
+- **Builders and AI agents:** An AI assistant can hand you a link to the look it made; Copy working code from a cookbook that can't go stale, and add a look in 30 minutes; Read the whole year on one page
+
+Every change is described in the [changelog](../CHANGELOG.md#070--2026-12-28), and [what's new in 0.7](./whats-new-0.7.md) lists the new subpaths and upgrade notes. [What we built in 2026](./2026-in-review.md) sums up the year.
 
 ## SDK 0.6.0
 

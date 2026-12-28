@@ -19,6 +19,7 @@ Start with a **recipe** when an existing template already does the job. A recipe
 | Connect an MCP client | [MCP adapter](./mcp.md) | A local stdio server that prepares recipes and can explicitly run local writing |
 | Share your work or contribute it upstream | [Release and review](./release-and-feature.md) | Reproducible examples and a reviewable pull request |
 | Let an AI coding assistant build a recipe | [Recipe skill](../skills/build-a-recipe/SKILL.md) | An Agent Skill it can load, plus [`llms-full.txt`](../llms-full.txt) with every declaration inlined |
+| See what changed, and what is still missing | [What's new in 0.7](./whats-new-0.7.md) and [What we built in 2026](./2026-in-review.md) | The latest subpaths and upgrade notes, and the year's releases on one page |
 | Implement a new capability | [Contributing](../CONTRIBUTING.md#new-reviewed-operations) | Source, declarations, contract updates and meaningful tests |
 
 ## What runs today
