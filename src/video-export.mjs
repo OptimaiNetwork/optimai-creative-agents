@@ -199,7 +199,8 @@ export async function probeVideoExport({ width, height, fps, audio = true, forma
  * `render(frame, seconds)` draws frame N (it may be async); `audio` is an optional `AudioBuffer` laid from 0 s.
  * Progress follows the shared contract (`prepare` → `frame` N of M → `export`). Cancelling or any failure cancels the
  * output, so a partial file is never returned. `finish` (`{ grade, lut, amount, print, seed, pixels }`) colours or prints
- * every frame after `render`, on the graphics card where WebGPU works, without touching `canvas`.
+ * every frame after `render`, on the graphics card where WebGPU works, without touching `canvas`; its `overlay(ctx, frame, seconds)`
+ * then draws what must stay sharp, such as words, on top.
  */
 export async function encodeCanvasVideo({ mediabunny: mb, canvas, render, frames, fps = 30, audio, format = 'mp4', videoCodec, audioCodec, bitrate, audioBitrate = 192_000, keyFrameSeconds = 2, signal, onProgress, maxBytes = VIDEO_EXPORT_LIMITS.maximumOutputBytes, finish } = {}) {
   if (!muxer(mb)) throw fail('muxer-missing', 'Pass the mediabunny module to encode with WebCodecs.');
@@ -227,7 +228,7 @@ export async function encodeCanvasVideo({ mediabunny: mb, canvas, render, frames
     for (let frame = 0; frame < frames; frame++) {
       if (signal?.aborted) throw aborted();
       await render(frame, frame / fps);
-      await finisher?.apply();
+      await finisher?.apply(frame, frame / fps);
       if (signal?.aborted) throw aborted();
       await source.add(frame / fps, 1 / fps);
       progress({ stage: 'frame', frame: frame + 1, frames });
@@ -247,7 +248,7 @@ export async function encodeCanvasVideo({ mediabunny: mb, canvas, render, frames
   } finally { finisher?.close(); }
 }
 
-const FINISH_FIELDS = Object.freeze(['grade', 'lut', 'amount', 'print', 'seed', 'pixels']);
+const FINISH_FIELDS = Object.freeze(['grade', 'lut', 'amount', 'print', 'seed', 'pixels', 'overlay']);
 /** A checked finish, or null when there is nothing to apply (so the export runs exactly as it does without one). */
 function finishSettings(finish) {
   if (finish === undefined || finish === null) return null;
@@ -255,17 +256,21 @@ function finishSettings(finish) {
   const unknown = Object.keys(finish).find(key => !FINISH_FIELDS.includes(key));
   if (unknown) throw new TypeError(`finish has no "${unknown}" setting. Use ${FINISH_FIELDS.join(', ')}.`);
   if (finish.pixels !== undefined && finish.pixels !== null && !fn(finish.pixels.frame)) throw new TypeError('finish.pixels must be a createGpuPixelProcessor result.');
-  const { grade = null, lut = null, amount = 1, print = null, seed = 0, pixels = null } = finish;
-  return grade === null && lut === null && print === null ? null : { pixels, look: { grade, lut, amount, print, seed } };
+  if (finish.overlay !== undefined && finish.overlay !== null && !fn(finish.overlay)) throw new TypeError('finish.overlay must be a function (ctx, frame, seconds).');
+  const { grade = null, lut = null, amount = 1, print = null, seed = 0, pixels = null, overlay = null } = finish;
+  const plain = grade === null && lut === null && print === null;
+  return plain && !overlay ? null : { pixels, overlay, look: plain ? null : { grade, lut, amount, print, seed } };
 }
 const makeCanvas = (width, height) => {
   const canvas = globalThis.document?.createElement ? globalThis.document.createElement('canvas') : new OffscreenCanvas(width, height);
   canvas.width = width; canvas.height = height; return canvas;
 };
 /**
- * Finishes the frames of an export: draw on `canvas`, call `apply()`, and `finisher.canvas` holds the frame after grade, then LUT,
+ * Finishes the frames of an export: draw on `canvas`, call `apply(frame, seconds)`, and `finisher.canvas` holds the frame after grade, then LUT,
  * then print. That canvas is always 2D, so an export carries on when the graphics card is lost and the CPU takes over halfway.
  * `finish.pixels` shares a `createGpuPixelProcessor` result; without one, a processor is made here and freed by `close()`.
+ * `finish.overlay(ctx, frame, seconds)` draws on that canvas after the finish, so words stay sharp over a print look; it may run
+ * more than once for a frame. An overlay alone copies the frame as it is and loads no processor.
  * Resolves to null when the finish changes nothing. Failures have the code `finish-failed`.
  */
 export async function createVideoFinisher(canvas, finish, { signal, createCanvas = makeCanvas } = {}) {
@@ -276,17 +281,29 @@ export async function createVideoFinisher(canvas, finish, { signal, createCanvas
     const error = fail('finish-failed', cause?.message ? `The finish stopped: ${cause.message}` : 'The finish stopped.'); error.cause = cause; return error;
   };
   if (signal?.aborted) throw aborted();
-  let pixels = settings.pixels, output;
+  const { look, overlay } = settings;
+  let pixels = settings.pixels, output, context;
   try {
-    pixels ??= await (await import('./gpu-pixels.mjs')).createGpuPixelProcessor();
+    if (look) pixels ??= await (await import('./gpu-pixels.mjs')).createGpuPixelProcessor();
     output = createCanvas(canvas.width, canvas.height);
-    if (!output.getContext('2d')) throw new Error('This browser could not prepare the finish canvas.');
+    context = output.getContext('2d');
+    if (!context) throw new Error('This browser could not prepare the finish canvas.');
   } catch (cause) { if (!settings.pixels) pixels?.destroy(); throw stopped(cause); }
   return Object.freeze({
     canvas: output,
-    get backend() { return pixels.backend; },
-    async apply() { try { await pixels.frame(canvas, { ...settings.look, target: output, width: output.width, height: output.height, signal }); } catch (cause) { throw stopped(cause); } },
-    close() { if (!settings.pixels) pixels.destroy(); output.width = 0; output.height = 0; },
+    get backend() { return look ? pixels.backend : 'cpu'; },
+    async apply(frame = 0, seconds = 0) {
+      const { width, height } = output;
+      try {
+        if (look) await pixels.frame(canvas, { ...look, target: output, width, height, signal });
+        else { context.clearRect(0, 0, width, height); context.drawImage(canvas, 0, 0, width, height); }
+        if (!overlay) return;
+        if (signal?.aborted) throw aborted();
+        context.save();
+        try { await overlay(context, frame, seconds); } finally { context.restore(); }
+      } catch (cause) { throw stopped(cause); }
+    },
+    close() { if (!settings.pixels) pixels?.destroy(); output.width = 0; output.height = 0; },
   });
 }
 
@@ -352,13 +369,13 @@ export async function recordCanvasVideo({ canvas, render, frames, fps = 30, mime
     // A recording runs in real time: a finish that takes longer than a frame would drift from the sound, so refuse it up front.
     if (finisher) {
       let best = Infinity;
-      for (let attempt = 0; attempt < 3 && best > 1000 / fps; attempt++) { const before = now(); await finisher.apply(); best = Math.min(best, now() - before); }
+      for (let attempt = 0; attempt < 3 && best > 1000 / fps; attempt++) { const before = now(); await finisher.apply(0, 0); best = Math.min(best, now() - before); }
       if (best > 1000 / fps) throw fail('finish-too-slow', 'This browser records in real time and cannot keep up with this finish. Export without it, or use another browser.');
     }
     recorder.start(1000); player?.start();
     const started = now();
     for (let frame = 0; frame < frames; frame++) {
-      if (frame) { await render(frame, frame / fps); await finisher?.apply(); }
+      if (frame) { await render(frame, frame / fps); await finisher?.apply(frame, frame / fps); }
       if (signal?.aborted) throw aborted();
       if (failure) throw failure;
       if (manual) track.requestFrame();

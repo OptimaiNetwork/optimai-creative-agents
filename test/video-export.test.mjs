@@ -289,7 +289,7 @@ test('exportCanvasVideo follows the probe, falls back to the recorder once, and 
 function pixelCanvas(width, height, extra = {}) {
   let data = new Uint8ClampedArray(width * height * 4);
   const canvas = { width, height, ...extra, get data() { return data; }, getContext(kind) {
-    return kind !== '2d' ? null : { clearRect() { data.fill(0); }, drawImage(source) { data.set(source.data); }, getImageData: () => ({ data: data.slice(), width, height }), putImageData(image) { data.set(image.data); } };
+    return kind !== '2d' ? null : { save() {}, restore() {}, fillRect(x, y, w, h) { for (let row = y; row < y + h; row++) for (let at = x; at < x + w; at++) data.set([255, 255, 255, 255], (row * width + at) * 4); }, clearRect() { data.fill(0); }, drawImage(source) { data.set(source.data); }, getImageData: () => ({ data: data.slice(), width, height }), putImageData(image) { data.set(image.data); } };
   } };
   return canvas;
 }
@@ -339,7 +339,7 @@ test('a shared processor is used and kept; an own one is freed; bad finishes are
     await assert.rejects(exportCanvasVideo({ probe, mediabunny: mb, canvas, frames: 2, render() {}, finish: { grade: 'warm', pixels: lost }, env: stack.env, timers: stack.timers }), error => error instanceof VideoExportError && error.code === 'finish-failed' && /out of memory/.test(error.message));
     assert.equal(mb.log.at(-1)[0], 'cancel'); assert.ok(!stack.recorder, 'a failed finish does not restart on the recorder');
     await assert.rejects(encodeCanvasVideo({ mediabunny: fakeMediabunny(), canvas, frames: 1, render() {}, finish: { grade: 'no such grade' } }), { code: 'finish-failed' });
-    for (const finish of ['warm', [], { glow: 1 }, { grade: 'warm', pixels: {} }]) await assert.rejects(encodeCanvasVideo({ mediabunny: fakeMediabunny(), canvas, frames: 1, render() {}, finish }), TypeError);
+    for (const finish of ['warm', [], { glow: 1 }, { grade: 'warm', pixels: {} }, { grade: 'warm', overlay: 'words' }]) await assert.rejects(encodeCanvasVideo({ mediabunny: fakeMediabunny(), canvas, frames: 1, render() {}, finish }), TypeError);
     const controller = new AbortController(), stopping = { ...pixels, frame: async () => { controller.abort(new Error('user left')); throw new Error('user left'); } };
     await assert.rejects(encodeCanvasVideo({ mediabunny: fakeMediabunny(), canvas, frames: 2, render() {}, signal: controller.signal, finish: { grade: 'warm', pixels: stopping } }), { name: 'AbortError' });
   });
@@ -356,5 +356,49 @@ test('the recorder records the finished canvas, and refuses a finish that cannot
     const starts = stack.log.filter(([kind]) => kind === 'start').length;
     await assert.rejects(recordCanvasVideo({ canvas, frames: 4, fps: 30, render() {}, env: stack.env, timers: stack.timers, finish: { print: 'riso', pixels: pixels(50) } }), { code: 'finish-too-slow' });
     assert.equal(stack.log.filter(([kind]) => kind === 'start').length, starts, 'nothing was recorded');
+  }, () => ({ captureStream: rate => stack.canvas.captureStream(rate) }));
+});
+
+test('an overlay is drawn after the finish on every frame, untouched by the print look, and never piles up', async () => {
+  await withDocument(async made => {
+    const canvas = pixelCanvas(8, 6), encoded = [], seen = [], mb = fakeMediabunny();
+    mb.CanvasSource.prototype.add = async function (timestamp, duration) { this.frames.push(1); encoded.push({ data: this.canvas.data.slice(), timestamp, duration }); };
+    const print = { look: 'bayer', scale: 1 };
+    // A bar that moves one column a frame: a bar left over from an earlier frame would show.
+    await encodeCanvasVideo({ mediabunny: mb, canvas, frames: 3, fps: 30, render: frame => paint(canvas, frame), finish: { print, overlay: async (ctx, frame, seconds) => { seen.push([frame, seconds]); await null; ctx.fillRect(frame, 0, 1, 6); } } });
+    assert.deepEqual(seen, [[0, 0], [1, 1 / 30], [2, 2 / 30]]); assert.equal(made.length, 1);
+    for (let frame = 0; frame < 3; frame++) {
+      const source = pixelCanvas(8, 6); paint(source, frame);
+      const expected = source.data.slice(); printPixels(expected, 8, 6, print, expected);
+      for (let row = 0; row < 6; row++) expected.set([255, 255, 255, 255], (row * 8 + frame) * 4);
+      assert.deepEqual(encoded[frame], { data: expected, timestamp: frame / 30, duration: 1 / 30 }, `frame ${frame}`);
+      if (frame === 2) assert.deepEqual(canvas.data, source.data, 'the drawing has no overlay');
+    }
+  });
+});
+
+test('an overlay alone keeps the picture as it is and loads no processor; a failing one stops the export by name', async () => {
+  await withDocument(async () => {
+    const canvas = pixelCanvas(8, 6); paint(canvas, 1);
+    const pixels = { backend: 'webgpu', frame: async () => { throw new Error('not needed'); } };
+    const finisher = await createVideoFinisher(canvas, { pixels, overlay: ctx => ctx.fillRect(0, 0, 1, 1) });
+    await finisher.apply(); assert.equal(finisher.backend, 'cpu');
+    const expected = canvas.data.slice(); expected.set([255, 255, 255, 255], 0);
+    assert.deepEqual(finisher.canvas.data, expected);
+    finisher.close(); assert.equal(finisher.canvas.width, 0);
+    const mb = fakeMediabunny();
+    await assert.rejects(encodeCanvasVideo({ mediabunny: mb, canvas, frames: 2, render() {}, finish: { overlay() { throw new Error('no font'); } } }), { code: 'finish-failed', message: /no font/ });
+    assert.equal(mb.log.at(-1)[0], 'cancel');
+  });
+});
+
+test('a recording times the overlay with the finish and gives it the frame it belongs to', async () => {
+  const stack = recordingStack(), seen = [];
+  await withDocument(async () => {
+    const canvas = pixelCanvas(8, 6, { captureStream: () => { throw new Error('the plain canvas must not be recorded'); } }), pixels = { backend: 'cpu', frame: async () => {} };
+    const record = (cost, note = () => {}) => recordCanvasVideo({ canvas, frames: 3, fps: 30, render() {}, env: stack.env, timers: stack.timers, finish: { print: 'riso', pixels, overlay: (_, frame, seconds) => { stack.clock.now += cost; note([frame, seconds]); } } });
+    await record(5, call => seen.push(call));
+    assert.deepEqual(seen, [[0, 0], [1, 1 / 30], [2, 2 / 30]]);
+    await assert.rejects(record(50), { code: 'finish-too-slow' });
   }, () => ({ captureStream: rate => stack.canvas.captureStream(rate) }));
 });

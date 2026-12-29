@@ -33,6 +33,18 @@ The host owns the audio graph, file selection, playback, canvas, recording and d
 
 `createMusicReactiveRenderer(song, { fps, look, intensity, title, artist, reducedMotion, beatSync })` does all of that in one object: `renderer.draw(ctx, frame)` reads the song at `frame / fps`, extracts features, runs the same flash-limited beat tracker and elapsed-time smoothing as playback, and draws the frame (width and height default to the canvas). `renderer.frames` covers the song. Draw frames in order; an earlier frame starts the smoothing again, so an export that restarts stays correct. Pass it as `render: frame => renderer.draw(ctx, frame)` with `audio: song` to `exportCanvasVideo`.
 
+### Sharp words over a finish
+
+`renderer.draw(ctx, frame, { layer })` draws a frame in two passes: `'picture'` leaves out the title, artist and lyrics, `'words'` draws only those. Put a `finish` between them and a riso or halftone video keeps its small text sharp:
+
+```js
+const video = await exportCanvasVideo({ probe, mediabunny, canvas, audio: song, frames: renderer.frames, fps: 30,
+  render: frame => renderer.draw(ctx, frame, { layer: 'picture' }),
+  finish: { print: { look: 'riso', scale: 2 }, overlay: (ctx, frame) => renderer.draw(ctx, frame, { layer: 'words' }) } });
+```
+
+Both passes share the frame's beats. Without `layer` a frame is drawn whole, as before. `renderMusicReactiveFrame` takes `layer` too, for a preview.
+
 ### Beat sync (`beat-tracker`)
 
 `beat-tracker` reads the same analyser bytes and finds onsets, tempo and beats on the device. It has no dependencies, no timers and no model, and it runs in Node for tests.

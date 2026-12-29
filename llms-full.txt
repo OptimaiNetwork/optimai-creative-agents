@@ -736,6 +736,7 @@ import type { Lyrics, LyricsFrame } from './lyrics.mjs';
 export type MusicReactiveLook = 'orbital' | 'ribbons' | 'spectrum' | 'aurora';
 export const MUSIC_REACTIVE_LOOKS: readonly Readonly<{ id: MusicReactiveLook; title: string; description: string }>[];
 export const MUSIC_REACTIVE_LIMITS: Readonly<{ bands: 48; maxFrequencyBins: 16384; maxDimension: 4096; maxPixels: 8388608 }>;
+export type MusicReactiveLayer = 'all' | 'picture' | 'words';
 /** Normalized analyser display signals; these are not loudness, BPM or beats. */
 export interface MusicReactiveFeatures { energy: number; bass: number; treble: number; bands: number[] }
 /** Supply the actual sample rate / FFT size even when the frequency buffer is shortened. */
@@ -759,6 +760,8 @@ export interface MusicReactiveFrame {
   pulse?: number;
   /** Words on screen, from `createLyricsTrack(lyrics).at(time, beat)`. */
   lyrics?: LyricsFrame | null;
+  /** One pass of the frame: `picture` without the title, artist and lyrics, or only the `words`. Default `all`. */
+  layer?: MusicReactiveLayer;
 }
 /** Draws a bounded frame and restores caller canvas state. No network or timers. */
 export function renderMusicReactiveFrame(ctx: CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D, options: MusicReactiveFrame): void;
@@ -780,7 +783,7 @@ export type MusicReactiveRenderer = Readonly<{
   /** Song length in seconds. */ duration: number; fps: number; sampleRate: number;
   /** Frames that cover the song at `fps`. */ frames: number;
   /** Draw frame `index` (in order) onto `ctx`, as the live preview would have shown it at `index / fps`. */
-  draw(ctx: CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D, index: number): void;
+  draw(ctx: CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D, index: number, options?: { /** One pass of the frame, to put a finish between the picture and its words. */ layer?: MusicReactiveLayer }): void;
 }>;
 /** A music video drawn frame by frame from a decoded song, matching the live preview; for `exportCanvasVideo`. */
 export function createMusicReactiveRenderer(audio: OfflineAudioSource, options?: MusicReactiveRendererOptions): MusicReactiveRenderer;
@@ -2984,13 +2987,15 @@ export type VideoFinish = Pick<GpuFrameOptions, 'grade' | 'print' | 'seed'> & {
   amount?: number;
   /** A shared `createGpuPixelProcessor` result; without one, the export makes its own and frees it. */
   pixels?: GpuPixelProcessor | null;
+  /** Draw what must stay sharp, such as words, on each finished frame. May run more than once for a frame. */
+  overlay?: ((ctx: CanvasRenderingContext2D, frame: number, seconds: number) => void | Promise<void>) | null;
 };
 export type VideoFinisher = Readonly<{
   /** The finished frame, on a 2D canvas the size of the source. */
   canvas: HTMLCanvasElement | OffscreenCanvas;
   readonly backend: 'webgpu' | 'cpu';
-  /** Finish what is on the source canvas now. */
-  apply(): Promise<void>;
+  /** Finish what is on the source canvas now; the frame number and time go to `overlay` (0 by default). */
+  apply(frame?: number, seconds?: number): Promise<void>;
   close(): void;
 }>;
 /** The finish step on its own, for a host with its own encoder; null when the finish changes nothing. */
@@ -4815,7 +4820,9 @@ const video = await exportCanvasVideo({ probe, mediabunny, canvas, frames, fps: 
   finish: { grade: 'warm', lut: filmLut('golden'), amount: 0.7, print: null, pixels } });   // pixels: a shared createGpuPixelProcessor result (optional)
 ```
 
-Your `canvas` is left alone; the encoder reads a second 2D canvas, so an export carries on if the graphics card is lost and the CPU takes over. Without WebGPU the same finish runs on the CPU, slower. A recording runs in real time, so a finish that takes longer than one frame is refused before it starts (`finish-too-slow`); any other failure is `finish-failed`. `createVideoFinisher(canvas, finish)` is the same step for your own encoder: draw, `await finisher.apply()`, read `finisher.canvas`.
+Your `canvas` is left alone; the encoder reads a second 2D canvas, so an export carries on if the graphics card is lost and the CPU takes over. Without WebGPU the same finish runs on the CPU, slower. A recording runs in real time, so a finish that takes longer than one frame is refused before it starts (`finish-too-slow`); any other failure is `finish-failed`. `createVideoFinisher(canvas, finish)` is the same step for your own encoder: draw, `await finisher.apply(frame, seconds)`, read `finisher.canvas`.
+
+A print look breaks up small text. Leave words out of `render` and draw them in `finish.overlay(ctx, frame, seconds)`, which runs on each finished frame. It may run more than once for a frame, so draw from its arguments. An overlay without a grade, LUT or print keeps the picture as it is. For Sound Canvas, see [sharp words](docs/MUSIC-MOTION.md#sharp-words-over-a-finish).
 
 To render a song frame by frame, decode it once (`await audioContext.decodeAudioData(bytes)`) and read it with `createOfflineAnalyser` from `@optimai/creative-agents/offline-analyser`. `analyser.getByteFrequencyData(bytes, seconds)` gives the bytes a live `AnalyserNode` with the same settings would show at that moment, so the export draws the same picture as playback. Read times in order and call `reset()` before another export. For Sound Canvas looks, `createMusicReactiveRenderer` from `music-reactive` wraps the analyser, beat tracker and smoothing into `draw(ctx, frame)`; see [music and motion](docs/MUSIC-MOTION.md).
 
@@ -5050,6 +5057,18 @@ renderMusicReactiveFrame(canvas.getContext('2d'), {
 The host owns the audio graph, file selection, playback, canvas, recording and disposal. Use one `MediaElementAudioSourceNode` per media element and route it to an analyser, speakers and a `MediaStreamAudioDestinationNode`. Full-song recording can combine `canvas.captureStream()` with a **clone** of the destination audio track. Stop cloned export tracks without destroying the reusable audio graph. Check `MediaRecorder.isTypeSupported()`, handle runtime encoder failures, wait for a real seek to the beginning, bound retained chunks, and discard a canceled or hidden-tab recording instead of presenting it as complete. If recording APIs are absent, provide preview and still export. The [`video-export`](docs/host-integration.md#export-video-with-webcodecs-or-the-recorder) module provides these recorder helpers (`chooseRecorderType`, `readMediaForExport`, `waitMediaReady`, `rewindMedia`, `waitForExportSetup`) and, with the optional `mediabunny` peer, a frame-by-frame WebCodecs path that does not depend on playback. For that path, decode the song to an `AudioBuffer` and read it with `createOfflineAnalyser` (`offline-analyser` subpath): it returns the same bytes a live analyser would show at each frame's time, so the export looks like playback, runs faster than real time and keeps going in a hidden tab. Pass `smoothingTimeConstant: 0` there too when the elapsed-time smoother runs after it.
 
 `createMusicReactiveRenderer(song, { fps, look, intensity, title, artist, reducedMotion, beatSync })` does all of that in one object: `renderer.draw(ctx, frame)` reads the song at `frame / fps`, extracts features, runs the same flash-limited beat tracker and elapsed-time smoothing as playback, and draws the frame (width and height default to the canvas). `renderer.frames` covers the song. Draw frames in order; an earlier frame starts the smoothing again, so an export that restarts stays correct. Pass it as `render: frame => renderer.draw(ctx, frame)` with `audio: song` to `exportCanvasVideo`.
+
+##### Sharp words over a finish
+
+`renderer.draw(ctx, frame, { layer })` draws a frame in two passes: `'picture'` leaves out the title, artist and lyrics, `'words'` draws only those. Put a `finish` between them and a riso or halftone video keeps its small text sharp:
+
+```js
+const video = await exportCanvasVideo({ probe, mediabunny, canvas, audio: song, frames: renderer.frames, fps: 30,
+  render: frame => renderer.draw(ctx, frame, { layer: 'picture' }),
+  finish: { print: { look: 'riso', scale: 2 }, overlay: (ctx, frame) => renderer.draw(ctx, frame, { layer: 'words' }) } });
+```
+
+Both passes share the frame's beats. Without `layer` a frame is drawn whole, as before. `renderMusicReactiveFrame` takes `layer` too, for a preview.
 
 ##### Beat sync (`beat-tracker`)
 

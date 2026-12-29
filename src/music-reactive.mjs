@@ -213,6 +213,9 @@ function aurora(ctx, s) {
 
 /** The darkest backdrop and the brightest stroke any look draws: lyrics stay readable over both. */
 const LYRIC_SURFACES = ['#06090e', '#d8f783'];
+/** Words drawn on their own can land on any picture, such as a print on white paper. */
+const ANY_SURFACES = ['#000000', '#ffffff'];
+const LAYERS = Object.freeze(['all', 'picture', 'words']);
 const plainText = value => typeof value === 'string' ? Array.from(value.replace(/[\u0000-\u001f\u007f]/g, ' ').trim()).slice(0, 120).join('') : '';
 function caption(ctx, width, height, title, artist) {
   if (!title && !artist) return;
@@ -250,6 +253,8 @@ function caption(ctx, width, height, title, artist) {
  * never changes colour or brightness, and reduced motion ignores it.
  * Optional lyrics is a frame from createLyricsTrack().at(time, beat); its words
  * still change line by line under reduced motion, without the swell.
+ * Optional layer splits the frame in two passes, to put a finish between them: 'picture' leaves the title, artist
+ * and lyrics out, 'words' draws only those and leaves every other pixel alone. Default 'all' draws both.
  * Work is fixed/bounded and caller state is restored even if drawing throws.
  */
 export function renderMusicReactiveFrame(ctx, options = {}) {
@@ -260,6 +265,8 @@ export function renderMusicReactiveFrame(ctx, options = {}) {
   if (!Number.isInteger(width) || !Number.isInteger(height) || width < 1 || height < 1 || width > MUSIC_REACTIVE_LIMITS.maxDimension || height > MUSIC_REACTIVE_LIMITS.maxDimension || width * height > MUSIC_REACTIVE_LIMITS.maxPixels) {
     throw new RangeError('Frame dimensions must be positive integers, at most 4,096 per side and 8 million pixels.');
   }
+  const layer = options.layer ?? 'all';
+  if (!LAYERS.includes(layer)) throw new RangeError(`layer must be ${LAYERS.join(', ')}.`);
   const look = MUSIC_REACTIVE_LOOKS.some(item => item.id === options.look) ? options.look : 'orbital';
   const reduced = options.reducedMotion === true;
   const settings = {
@@ -273,10 +280,13 @@ export function renderMusicReactiveFrame(ctx, options = {}) {
     ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.globalAlpha = 1; ctx.globalCompositeOperation = 'source-over';
     ctx.shadowBlur = 0; ctx.filter = 'none'; ctx.lineCap = 'round'; ctx.lineJoin = 'round';
     ctx.beginPath(); ctx.rect(0, 0, width, height); ctx.clip();
-    backdrop(ctx, width, height, look);
-    ({ orbital: orbit, ribbons, spectrum, aurora })[look](ctx, settings);
+    if (layer !== 'words') {
+      backdrop(ctx, width, height, look);
+      ({ orbital: orbit, ribbons, spectrum, aurora })[look](ctx, settings);
+    }
+    if (layer === 'picture') return;
     caption(ctx, width, height, plainText(options.title), plainText(options.artist));
-    if (options.lyrics) drawLyrics(ctx, options.lyrics, { width, height, pulse: settings.pulse, surfaces: LYRIC_SURFACES });
+    if (options.lyrics) drawLyrics(ctx, options.lyrics, { width, height, pulse: settings.pulse, surfaces: layer === 'words' ? ANY_SURFACES : LYRIC_SURFACES });
   } finally { ctx.restore(); }
 }
 
@@ -289,6 +299,7 @@ export function renderMusicReactiveFrame(ctx, options = {}) {
  * keeps fast songs at full tempo. `frame` options are those of `renderMusicReactiveFrame` (look, intensity, title,
  * artist, reducedMotion; width/height default to the canvas). `lyrics` (from parseLyrics) are drawn into every
  * frame, `lyricsOffset` seconds later (or sooner when negative), lighting up on the same beats.
+ * `draw(ctx, index, { layer })` draws one pass of a frame; both passes of a frame share its beats and smoothing.
  */
 export function createMusicReactiveRenderer(audio, { fps = 30, fftSize = 2048, beatSync = true, beatHz = 60, lyrics = null, lyricsOffset = 0, ...frame } = {}) {
   if (typeof fps !== 'number' || !Number.isFinite(fps) || fps <= 0 || fps > 120) throw new RangeError('Frame rate must be above 0 and at most 120.');
@@ -299,7 +310,7 @@ export function createMusicReactiveRenderer(audio, { fps = 30, fftSize = 2048, b
   let words = null, previous = null, beats = null, pump = null, pulse = 0, last = -1;
   return Object.freeze({
     duration: analyser.duration, fps, sampleRate: analyser.sampleRate, frames: Math.max(1, Math.ceil(analyser.duration * fps - 1e-9)),
-    draw(ctx, index) {
+    draw(ctx, index, { layer = frame.layer } = {}) {
       if (!Number.isInteger(index) || index < 0) throw new RangeError('Frame index must be a whole number from 0.');
       const seconds = index / fps;
       if (index !== last) {
@@ -318,7 +329,7 @@ export function createMusicReactiveRenderer(audio, { fps = 30, fftSize = 2048, b
         if (track) words = track.at(seconds, beat);
         last = index;
       }
-      renderMusicReactiveFrame(ctx, { width: ctx.canvas?.width, height: ctx.canvas?.height, ...frame, time: seconds, ...previous, pulse, ...(words ? { lyrics: words } : {}) });
+      renderMusicReactiveFrame(ctx, { width: ctx.canvas?.width, height: ctx.canvas?.height, ...frame, layer, time: seconds, ...previous, pulse, ...(words ? { lyrics: words } : {}) });
     },
   });
 }

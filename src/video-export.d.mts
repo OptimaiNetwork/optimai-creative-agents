@@ -68,13 +68,15 @@ export type VideoFinish = Pick<GpuFrameOptions, 'grade' | 'print' | 'seed'> & {
   amount?: number;
   /** A shared `createGpuPixelProcessor` result; without one, the export makes its own and frees it. */
   pixels?: GpuPixelProcessor | null;
+  /** Draw what must stay sharp, such as words, on each finished frame. May run more than once for a frame. */
+  overlay?: ((ctx: CanvasRenderingContext2D, frame: number, seconds: number) => void | Promise<void>) | null;
 };
 export type VideoFinisher = Readonly<{
   /** The finished frame, on a 2D canvas the size of the source. */
   canvas: HTMLCanvasElement | OffscreenCanvas;
   readonly backend: 'webgpu' | 'cpu';
-  /** Finish what is on the source canvas now. */
-  apply(): Promise<void>;
+  /** Finish what is on the source canvas now; the frame number and time go to `overlay` (0 by default). */
+  apply(frame?: number, seconds?: number): Promise<void>;
   close(): void;
 }>;
 /** The finish step on its own, for a host with its own encoder; null when the finish changes nothing. */

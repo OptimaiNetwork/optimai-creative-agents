@@ -218,3 +218,16 @@ test('a decoded song renders frame by frame exactly as the live preview pipeline
   assert.throws(() => renderer.draw(actual.ctx, 1.5), RangeError);
   assert.throws(() => createMusicReactiveRenderer({ sampleRate: rate }), TypeError);
 });
+
+test('a frame splits into a picture and its words: together they are the whole frame', () => {
+  // Everything between the opening reset and the closing restore; the two passes repeat only that wrapper.
+  const body = trace => trace.slice(trace.findIndex(call => call[0] === 'clip') + 1, -1), draw = options => { const { ctx, trace, state } = contextHarness(); renderMusicReactiveFrame(ctx, options); assert.equal(state.depth, 0); return body(trace); };
+  for (const look of MUSIC_REACTIVE_LOOKS) {
+    const whole = draw(frame(look.id)), picture = draw({ ...frame(look.id), layer: 'picture' }), words = draw({ ...frame(look.id), layer: 'words' });
+    assert.deepEqual([...picture, ...words], whole, look.id); assert.deepEqual(draw({ ...frame(look.id), layer: 'all' }), whole);
+    assert.ok(picture.length && !picture.some(call => call[0] === 'fillText')); assert.equal(words.filter(call => call[0] === 'fillText').length, 2);
+    assert.ok(!words.some(call => ['stroke', 'clearRect', 'arc'].includes(call[0])), 'the words pass leaves the picture alone');
+  }
+  assert.deepEqual(draw({ ...frame(), title: '', artist: '', layer: 'words' }), []);
+  for (const layer of ['text', '', null, 1]) { const { ctx } = contextHarness(); if (layer === null) renderMusicReactiveFrame(ctx, { ...frame(), layer }); else assert.throws(() => renderMusicReactiveFrame(ctx, { ...frame(), layer }), RangeError); }
+});

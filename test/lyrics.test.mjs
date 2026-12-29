@@ -193,6 +193,24 @@ test('every exported frame inside a line has its words, on the song’s own beat
   later.draw(ctx, 160); assert.equal(texts().length, 0);
 });
 
+test('drawn in two passes, a song keeps its beats, its word timing and its flash limit; words stay readable on white', () => {
+  const rate = 24000, channel = new Float32Array(rate * 4);
+  for (let i = 0; i < channel.length; i++) { const t = i / rate; channel[i] = .7 * Math.sin(2 * Math.PI * 60 * t) * Math.exp(-(t % .5) * 12); }
+  const lyrics = parseLyrics('[00:00.50]Hold on to me now\n[00:03.00]Drive\n[00:03.80]'), song = { sampleRate: rate, channels: [channel] };
+  const whole = createMusicReactiveRenderer(song, { look: 'spectrum', title: 'Night', lyrics }), split = createMusicReactiveRenderer(song, { look: 'spectrum', title: 'Night', lyrics }), shown = [];
+  for (let index = 0; index < whole.frames; index++) {
+    const one = recorder(), picture = recorder(), words = recorder();
+    whole.draw(one.ctx, index); split.draw(picture.ctx, index, { layer: 'picture' }); split.draw(words.ctx, index, { layer: 'words' });
+    assert.equal(picture.texts().length, 0);
+    assert.deepEqual(words.texts(), one.texts(), `frame ${index}`);
+    assert.deepEqual(words.calls.filter(call => call.kind === 'scale'), one.calls.filter(call => call.kind === 'scale'));
+    shown.push(words.texts().slice(1).reduce((sum, call) => sum + call.alpha, 0) / 5);
+    const at = index / 30, panel = words.calls.filter(call => call.kind === 'rect').at(-1)?.fill?.stops;
+    if (at > .7 && at < 2.8) { const alpha = Number(/,([\d.]+)\)$/.exec(panel[1][1])[1]), grey = Math.round(255 * (1 - alpha)); assert.ok(contrastRatio([245, 247, 239], [grey, grey, grey]) >= 4.4, `readable on white at ${at}`); }
+  }
+  assert.equal(measureFlashes(shown, { fps: 30 }).safe, true);
+});
+
 test('alt text says when a video shows its lyrics', () => {
   assert.match(describeAgentOutput('music-reactive', { look: 'orbital', lyrics: true }, { media: 'video' }), /timed lyrics on screen\.$/);
   assert.doesNotMatch(describeAgentOutput('music-reactive', { look: 'orbital' }, { media: 'video' }), /lyrics/);

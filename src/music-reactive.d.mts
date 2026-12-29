@@ -3,6 +3,7 @@ import type { Lyrics, LyricsFrame } from './lyrics.mjs';
 export type MusicReactiveLook = 'orbital' | 'ribbons' | 'spectrum' | 'aurora';
 export const MUSIC_REACTIVE_LOOKS: readonly Readonly<{ id: MusicReactiveLook; title: string; description: string }>[];
 export const MUSIC_REACTIVE_LIMITS: Readonly<{ bands: 48; maxFrequencyBins: 16384; maxDimension: 4096; maxPixels: 8388608 }>;
+export type MusicReactiveLayer = 'all' | 'picture' | 'words';
 /** Normalized analyser display signals; these are not loudness, BPM or beats. */
 export interface MusicReactiveFeatures { energy: number; bass: number; treble: number; bands: number[] }
 /** Supply the actual sample rate / FFT size even when the frequency buffer is shortened. */
@@ -26,6 +27,8 @@ export interface MusicReactiveFrame {
   pulse?: number;
   /** Words on screen, from `createLyricsTrack(lyrics).at(time, beat)`. */
   lyrics?: LyricsFrame | null;
+  /** One pass of the frame: `picture` without the title, artist and lyrics, or only the `words`. Default `all`. */
+  layer?: MusicReactiveLayer;
 }
 /** Draws a bounded frame and restores caller canvas state. No network or timers. */
 export function renderMusicReactiveFrame(ctx: CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D, options: MusicReactiveFrame): void;
@@ -47,7 +50,7 @@ export type MusicReactiveRenderer = Readonly<{
   /** Song length in seconds. */ duration: number; fps: number; sampleRate: number;
   /** Frames that cover the song at `fps`. */ frames: number;
   /** Draw frame `index` (in order) onto `ctx`, as the live preview would have shown it at `index / fps`. */
-  draw(ctx: CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D, index: number): void;
+  draw(ctx: CanvasRenderingContext2D | OffscreenCanvasRenderingContext2D, index: number, options?: { /** One pass of the frame, to put a finish between the picture and its words. */ layer?: MusicReactiveLayer }): void;
 }>;
 /** A music video drawn frame by frame from a decoded song, matching the live preview; for `exportCanvasVideo`. */
 export function createMusicReactiveRenderer(audio: OfflineAudioSource, options?: MusicReactiveRendererOptions): MusicReactiveRenderer;

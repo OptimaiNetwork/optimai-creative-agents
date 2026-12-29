@@ -123,13 +123,16 @@ song.getByteFrequencyData([0, 0], 0);
 export async function exportTransition(files: File[]): Promise<'webcodecs' | 'recorder'> {
   const clip = await createTransitionClip(files, { transition: 'light wipe' }, { width: 1280 });
   const probe = await probeVideoExport({ width: clip.width, height: clip.height, fps: 30, audio: false });
-  const video = await exportCanvasVideo({ probe, canvas: clip.canvas, frames: 72, render: frame => clip.draw(frame, 72), finish: { grade: 'warm', print: { look: 'riso', scale: 2 } } });
+  const video = await exportCanvasVideo({ probe, canvas: clip.canvas, frames: 72, render: frame => clip.draw(frame, 72), finish: { grade: 'warm', print: { look: 'riso', scale: 2 }, overlay: (ctx, frame, seconds) => { ctx.fillText(`${frame} ${seconds.toFixed(1)}`, 20, 20); } } });
   clip.close();
   return video.engine;
 }
 export function songVideo(song: AudioBuffer, ctx: CanvasRenderingContext2D): number {
   const renderer = createMusicReactiveRenderer(song, { fps: 30, look: 'aurora', beatSync: true });
   renderer.draw(ctx, 0);
+  renderer.draw(ctx, 0, { layer: 'words' });
+  // @ts-expect-error a frame has a picture and its words, nothing else
+  renderer.draw(ctx, 0, { layer: 'title' });
   // @ts-expect-error frames are drawn onto a 2D context, not a canvas element
   renderer.draw(ctx.canvas, 1);
   return renderer.frames;

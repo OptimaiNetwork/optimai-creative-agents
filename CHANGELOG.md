@@ -4,6 +4,10 @@ Notable changes to OptimAI Creative Agents. Each entry names what a builder or c
 
 ## Unreleased
 
+### Added
+
+- **Keep a song's title and lyrics sharp over a print look.** `finish` takes an `overlay(ctx, frame, seconds)` that draws on every frame after the grade, LUT and print, in `exportCanvasVideo`, `encodeCanvasVideo`, `recordCanvasVideo` and `createVideoFinisher`. `createMusicReactiveRenderer(song).draw(ctx, frame, { layer })` and `renderMusicReactiveFrame` draw the `picture` and the `words` as two passes, so a riso or halftone music video has readable small text. Exports without an overlay are unchanged. See [sharp words over a finish](./docs/MUSIC-MOTION.md#sharp-words-over-a-finish).
+
 ## 0.7.0 — 2026-12-28
 
 ### Added
