@@ -3570,7 +3570,7 @@ const renderer = createLoopRenderer({ loop, video, context: out.getContext('2d')
 await exportCanvasVideo({ probe: await probeVideoExport({ ...size, fps: 30, audio: false, mediabunny }), mediabunny, canvas: out, frames: renderer.frames, fps: 30, render: renderer.render, signal });
 ```
 
-With a crossfade of `c` seconds the loop plays from `start + c` to `end` and blends its last `c` seconds into `start … start + c`, so it lasts `period − c`. WebCodecs exports are frame-exact; the real-time recorder paces by the wall clock, so a slow seek can stretch a frame. Loops are silent by design. `loopRecipeSettings(values)` maps the Perfect Loop template's `length` (short 0.8–3 s, medium 2–6 s, long 4–10 s) and `seam` choices. Limits: 900 samples and clips up to 60 seconds.
+With a crossfade of `c` seconds the loop plays from `start + c` to `end` and blends its last `c` seconds into `start … start + c`, so it lasts `period − c`. WebCodecs exports are frame-exact; the real-time recorder paces by the wall clock, so a slow seek can stretch a frame. A `finish` keeps the loop closed: its grain and dots hold still, so before encoding the seam changes no more than any other frame. A print look also needs a high `bitrate` (about 0.8 bits a pixel), or the encoder softens the grain through the loop and it snaps back at the seam. Loops are silent by design. `loopRecipeSettings(values)` maps the Perfect Loop template's `length` (short 0.8–3 s, medium 2–6 s, long 4–10 s) and `seam` choices. Limits: 900 samples and clips up to 60 seconds.
 
 ##### Pixel color grade
 

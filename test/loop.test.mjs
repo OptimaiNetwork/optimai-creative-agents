@@ -4,6 +4,9 @@ import { LOOP_DEFAULTS, LOOP_LENGTHS, LOOP_SEAMS, createLoopRenderer, describeLo
 import { AGENT_CATALOG, getAgentInputPolicy, getAgentTemplate, validateAgentWorkspace } from '../src/index.mjs';
 import { getAgentFieldRoles } from '../src/form-schema.mjs';
 import { describeAgentOutput } from '../src/accessibility.mjs';
+import { createVideoFinisher } from '../src/video-export.mjs';
+import { createGpuPixelProcessor } from '../src/gpu-pixels.mjs';
+import { filmLut } from '../src/lut.mjs';
 
 const W = 64, H = 36;
 /** A checkered stage with a bright ball at (cx, cy) in pixels. */
@@ -210,4 +213,42 @@ test('the export renderer seeks each frame once, or twice to blend across the se
   const stop = new AbortController(); stop.abort();
   await assert.rejects(createLoopRenderer({ loop, video, context: out, signal: stop.signal }).render(0, 0), { name: 'AbortError' });
   assert.throws(() => createLoopRenderer({ loop, video: { duration: 0 }, context: out }), RangeError);
+});
+
+/** A 2D canvas that really holds W × H pixels, so a finished loop is judged on its bytes. */
+function pixelCanvas() {
+  const data = new Uint8ClampedArray(W * H * 4), canvas = { width: W, height: H, data };
+  const ctx = { canvas, globalAlpha: 1, save() {}, restore() {}, clearRect() { data.fill(0); },
+    drawImage(source) { const from = source.picture?.() ?? source.data, alpha = ctx.globalAlpha; for (let i = 0; i < data.length; i++) data[i] = from[i] * alpha + data[i] * (1 - alpha); },
+    getImageData: () => ({ data: data.slice(), width: W, height: H }), putImageData(image) { data.set(image.data); } };
+  canvas.getContext = () => ctx;
+  return canvas;
+}
+/** Every frame of `loop`, drawn as an export draws it and finished; `repeats` plays it again. */
+async function finishedLoop(picture, loop, finish, repeats = 1) {
+  const canvas = pixelCanvas(), video = fakeVideo({ width: W, height: H, duration: 8, picture }), pixels = await createGpuPixelProcessor({ gpu: null });
+  const renderer = createLoopRenderer({ loop, video, context: canvas.getContext('2d'), fps: 30, repeats, scratch: pixelCanvas() });
+  const finisher = await createVideoFinisher(canvas, { ...finish, pixels }, { createCanvas: pixelCanvas }), frames = [];
+  for (let frame = 0; frame < renderer.frames; frame++) { await renderer.render(frame, frame / 30); await finisher.apply(frame, frame / 30); frames.push(finisher.canvas.data.slice()); }
+  return frames;
+}
+const change = (a, b) => { let sum = 0; for (let i = 0; i < a.length; i++) sum += Math.abs(a[i] - b[i]); return sum / a.length; };
+const seamAgainstRest = frames => ({ seam: change(frames.at(-1), frames[0]), rest: Math.max(...frames.slice(1).map((frame, index) => change(frames[index], frame))) });
+const FINISHES = { film: { grade: 'warm', lut: filmLut('golden'), amount: 0.7 }, riso: { print: { look: 'riso', scale: 2 } }, halftone: { print: { look: 'halftone', scale: 2 } }, dither: { print: { look: 'bayer', scale: 2 } } };
+
+test('a finished loop still closes: the seam changes no more than any other frame, and a second time through is identical', async () => {
+  const clean = findLoop(clip(orbit(1.5))), found = findLoop(clip(drift), { minSeconds: 1, maxSeconds: 2 });
+  // A whole number of frames, so the second time through asks for exactly the same moments.
+  const blended = { ...found, crossfade: 0.3, duration: found.period - 0.3 };
+  assert.equal(clean.crossfade, 0); assert.ok(found.crossfade > 0);
+  for (const [name, finish] of Object.entries(FINISHES)) for (const [picture, loop] of [[orbit(1.5), clean], [drift, blended]]) {
+    const frames = await finishedLoop(picture, loop, finish, 2), once = frames.length / 2, label = `${name}, ${loop.crossfade ? 'crossfade' : 'clean cut'}`;
+    const { seam, rest } = seamAgainstRest(frames.slice(0, once));
+    assert.ok(rest > 0 && seam <= rest, `${label}: the seam changes ${seam}, other frames at most ${rest}`);
+    // Grain that moved with the frame number would show here.
+    for (let frame = 0; frame < once; frame++) assert.deepEqual(frames[frame + once], frames[frame], `${label}: frame ${frame} the second time`);
+  }
+  // The measure does see a jump: the same clip cut without its crossfade.
+  const { seam, rest } = seamAgainstRest(await finishedLoop(drift, { ...blended, crossfade: 0, duration: blended.period }, FINISHES.riso));
+  assert.ok(seam > rest, `a hard cut jumps: ${seam} against ${rest}`);
 });

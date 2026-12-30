@@ -7,6 +7,7 @@ Notable changes to OptimAI Creative Agents. Each entry names what a builder or c
 ### Added
 
 - **Keep a song's title and lyrics sharp over a print look.** `finish` takes an `overlay(ctx, frame, seconds)` that draws on every frame after the grade, LUT and print, in `exportCanvasVideo`, `encodeCanvasVideo`, `recordCanvasVideo` and `createVideoFinisher`. `createMusicReactiveRenderer(song).draw(ctx, frame, { layer })` and `renderMusicReactiveFrame` draw the `picture` and the `words` as two passes, so a riso or halftone music video has readable small text. Exports without an overlay are unchanged. See [sharp words over a finish](./docs/MUSIC-MOTION.md#sharp-words-over-a-finish).
+- **Finish a Perfect Loop and it still loops.** `exportCanvasVideo` takes the same `finish` for a `createLoopRenderer` loop as for any other video. The grain and dots hold still from frame to frame, and tests now hold every look (film, riso, halftone, Bayer) to it: the finished picture changes no more at the seam than between ordinary frames, with a clean cut or a crossfade, and a second time through is byte-identical. For a print look, pass a higher `bitrate` (about 0.8 bits a pixel): at the default the encoder softens the grain, which then snaps back at the seam.
 
 ## 0.7.0 — 2026-12-28
 

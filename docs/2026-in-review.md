@@ -43,7 +43,7 @@ Entry points are the `exports` in `package.json`, including the package root and
 - The package is not on npm. Use a checkout.
 - Most real-browser checks ran in Chrome on a Mac. Safari, Firefox and phones need more testing, and reports are welcome.
 - Live splats have a drawing budget, so a large capture is reduced before it is shown.
-- Perfect Loop is silent and has no video finish yet.
+- Perfect Loop is silent.
 - Lyrics need a timed file. The SDK does not find words in a song by itself.
 
 To help with any of these, start with [Contributing](../CONTRIBUTING.md).
