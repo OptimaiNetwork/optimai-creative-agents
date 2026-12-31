@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { VIDEO_EXPORT_LIMITS, VIDEO_EXPORT_FORMATS, RECORDER_VIDEO_TYPES, VideoExportError, chooseRecorderType, checkExportDuration, exportFrameCount, videoExtension, videoExportFilename, waitForExportSetup, readMediaForExport, waitMediaReady, rewindMedia, saveBlob, probeVideoExport, encodeCanvasVideo, recordCanvasVideo, exportCanvasVideo, createVideoFinisher } from '../src/video-export.mjs';
+import { VIDEO_EXPORT_LIMITS, VIDEO_EXPORT_FORMATS, RECORDER_VIDEO_TYPES, VideoExportError, chooseRecorderType, checkExportDuration, exportFrameCount, videoExtension, videoExportFilename, waitForExportSetup, readMediaForExport, waitMediaReady, rewindMedia, saveBlob, probeVideoExport, encodeCanvasVideo, recordCanvasVideo, exportCanvasVideo, createVideoFinisher, createLiveFinisher } from '../src/video-export.mjs';
 import { gradePixels } from '../src/color-grade.mjs';
 import { applyLut, filmLut } from '../src/lut.mjs';
 import { printPixels } from '../src/print.mjs';
@@ -401,4 +401,47 @@ test('a recording times the overlay with the finish and gives it the frame it be
     assert.deepEqual(seen, [[0, 0], [1, 1 / 30], [2, 2 / 30]]);
     await assert.rejects(record(50), { code: 'finish-too-slow' });
   }, () => ({ captureStream: rate => stack.canvas.captureStream(rate) }));
+});
+
+test('a live finisher films finished frames only, skips a call while one is in progress and keeps words on top', async () => {
+  const stack = recordingStack(), made = [], seen = [], print = { look: 'bayer', scale: 1 };
+  const createCanvas = (width, height) => { const canvas = pixelCanvas(width, height, { captureStream: rate => stack.canvas.captureStream(rate) }); made.push(canvas); return canvas; };
+  let hold = null;
+  const pixels = { backend: 'cpu', frame: async (source, { target, print: look }) => { await hold; const data = source.data.slice(); printPixels(data, 8, 6, look, data); target.data.set(data); } };
+  const live = await createLiveFinisher({ width: 8, height: 6, fps: 30, createCanvas, timers: stack.timers, render: (_, frame, seconds) => { seen.push([frame, seconds]); paint(made[0], frame); }, finish: { print, pixels, overlay: (ctx, frame) => ctx.fillRect(frame, 0, 1, 6) } });
+  assert.deepEqual([made.length, live.canvas === made[1], live.frames, live.dropped, live.backend], [2, true, 0, 0, 'cpu']);
+  assert.equal(stack.log.length, 0, 'nothing is captured during the speed check');
+  const stream = live.captureStream(); assert.equal(stream.getVideoTracks().length, 1); assert.deepEqual(stack.log, [['capture', 0]]);
+  const pushes = () => stack.log.filter(([kind]) => kind === 'push').length;
+  assert.equal(await live.draw(2), true); assert.equal(pushes(), 1);
+  let open; hold = new Promise(resolve => { open = resolve; });
+  const slow = live.draw(2.03); assert.equal(await live.draw(2.07), false, 'the loop goes on without waiting');
+  assert.deepEqual([pushes(), live.dropped], [1, 1], 'an unfinished frame is never filmed'); open(); assert.equal(await slow, true);
+  assert.deepEqual([pushes(), live.frames, live.dropped], [2, 2, 1]); assert.deepEqual(seen, [[0, 0], [0, 2], [1, 2.03]], 'the skipped frame was not drawn over the one in progress');
+  const source = pixelCanvas(8, 6); paint(source, 1); const expected = source.data.slice(); printPixels(expected, 8, 6, print, expected);
+  for (let row = 0; row < 6; row++) expected.set([255, 255, 255, 255], (row * 8 + 1) * 4);
+  assert.deepEqual(live.canvas.data, expected);
+  live.close(); live.close(); assert.ok(made.every(canvas => canvas.width === 0 && canvas.height === 0)); assert.equal(await live.draw(3), false);
+  assert.throws(() => live.captureStream(), { code: 'recorder-missing' });
+});
+
+test('a live finisher refuses a slow finish, and a cancel releases both canvases, even in the middle of a frame', async () => {
+  const stack = recordingStack(), made = [], createCanvas = (width, height) => { const canvas = pixelCanvas(width, height); made.push(canvas); return canvas; };
+  const released = () => made.length === 2 && made.every(canvas => canvas.width === 0);
+  const base = { width: 8, height: 6, fps: 30, createCanvas, timers: stack.timers, render() {} };
+  const pixels = task => ({ backend: 'cpu', frame: task });
+  await assert.rejects(createLiveFinisher({ ...base, finish: { print: 'riso', pixels: pixels(async () => { stack.clock.now += 50; }) } }), { code: 'finish-too-slow' }); assert.ok(released());
+  made.length = 0; let first = true; // The first frame compiles shaders; only a finish that stays slow is refused.
+  (await createLiveFinisher({ ...base, finish: { print: 'riso', pixels: pixels(async () => { stack.clock.now += first ? 400 : 5; first = false; }) } })).close(); assert.ok(released());
+  made.length = 0; const setup = new AbortController();
+  await assert.rejects(createLiveFinisher({ ...base, signal: setup.signal, finish: { print: 'riso', pixels: pixels(async () => { setup.abort(); }) } }), { name: 'AbortError' }); assert.ok(released());
+  made.length = 0; const controller = new AbortController(); let hold = null, open;
+  const live = await createLiveFinisher({ ...base, signal: controller.signal, finish: { print: 'riso', pixels: pixels(() => hold) } });
+  hold = new Promise(resolve => { open = resolve; }); const drawing = live.draw(1); await Promise.resolve();
+  controller.abort(); assert.equal(made[0].width, 8, 'the frame in progress keeps its canvases'); open();
+  assert.equal(await drawing, false); assert.ok(released());
+  made.length = 0; const failing = { ...base, finish: { overlay() { if (failing.broken) throw new Error('no font'); } } }, broken = await createLiveFinisher(failing);
+  failing.broken = true; await assert.rejects(broken.draw(1), { code: 'finish-failed', message: /no font/ }); broken.close(); assert.ok(released());
+  assert.equal(await createLiveFinisher({ ...base, finish: {} }), null);
+  await assert.rejects(createLiveFinisher({ ...base, render: null, finish: { print: 'riso' } }), TypeError); await assert.rejects(createLiveFinisher({ ...base, width: 7 }), RangeError);
 });

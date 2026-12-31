@@ -307,6 +307,74 @@ export async function createVideoFinisher(canvas, finish, { signal, createCanvas
   });
 }
 
+const clockNow = timers => timers?.now ?? (() => globalThis.performance?.now?.() ?? Date.now());
+// Push each frame by hand where the track allows it, so a half-drawn canvas is never filmed; else capture at a fixed rate.
+function captureFrames(canvas, fps) {
+  const stream = canvas.captureStream(0), track = stream.getVideoTracks?.()[0];
+  if (fn(track?.requestFrame)) return { stream, push: () => track.requestFrame() };
+  stream.getTracks?.().forEach(item => item.stop());
+  return { stream: canvas.captureStream(fps), push() {} };
+}
+// A recording runs in real time: a finish that takes longer than a frame would drift from the sound, so refuse it up front.
+async function checkFinishSpeed(finisher, fps, now) {
+  let best = Infinity;
+  for (let attempt = 0; attempt < 3 && best > 1000 / fps; attempt++) { const before = now(); await finisher.apply(0, 0); best = Math.min(best, now() - before); }
+  if (best > 1000 / fps) throw fail('finish-too-slow', 'This browser records in real time and cannot keep up with this finish. Export without it, or use another browser.');
+}
+
+/**
+ * A finish for a live drawing loop that MediaRecorder films while something plays, such as a song through an `<audio>`
+ * element. `render(ctx, frame, seconds)` draws the picture; `draw(seconds)` renders, finishes and pushes one frame to
+ * `captureStream()`, and resolves to true once `canvas` holds it. A call made while the last frame is still being
+ * finished is skipped (`dropped` counts them), so the video loses a frame instead of drifting from its sound.
+ * Setup finishes frame 0 to time it: a finish slower than one frame rejects with `finish-too-slow` before anything is
+ * recorded. `close()`, or aborting `signal`, releases both canvases. Resolves to null when the finish changes nothing.
+ */
+export async function createLiveFinisher({ width, height, fps, render, finish, signal, timers, createCanvas = makeCanvas } = {}) {
+  ({ width, height, fps } = size({ width, height, fps }));
+  if (!fn(render)) throw new TypeError('createLiveFinisher needs a render(ctx, frame, seconds) function.');
+  if (!finishSettings(finish)) return null;
+  if (signal?.aborted) throw aborted();
+  const source = createCanvas(width, height);
+  let finisher = null, busy = true, closed = false, frames = 0, dropped = 0, push = null;
+  // A frame in progress still reads both canvases, so they are released when it ends.
+  const release = () => { finisher?.close(); source.width = 0; source.height = 0; };
+  const close = () => { if (closed) return; closed = true; signal?.removeEventListener('abort', close); if (!busy) release(); };
+  signal?.addEventListener('abort', close, { once: true });
+  let context;
+  try {
+    context = source.getContext('2d');
+    if (!context) throw fail('finish-failed', 'This browser could not prepare the finish canvas.');
+    finisher = await createVideoFinisher(source, finish, { signal, createCanvas });
+    await render(context, 0, 0);
+    await checkFinishSpeed(finisher, fps, clockNow(timers));
+    if (signal?.aborted) throw aborted();
+  } catch (cause) { busy = false; if (closed) release(); else close(); throw cause; }
+  busy = false;
+  return Object.freeze({
+    canvas: finisher.canvas,
+    get backend() { return finisher.backend; },
+    get frames() { return frames; },
+    get dropped() { return dropped; },
+    captureStream() {
+      if (closed || !fn(finisher.canvas.captureStream)) throw fail('recorder-missing', 'This browser cannot record a canvas.');
+      const capture = captureFrames(finisher.canvas, fps); push = capture.push; return capture.stream;
+    },
+    async draw(seconds = 0) {
+      if (closed) return false;
+      if (busy) { dropped++; return false; }
+      busy = true;
+      try {
+        await render(context, frames, seconds); await finisher.apply(frames, seconds);
+        if (closed) return false;
+        frames++; push?.(); return true;
+      } catch (cause) { if (closed) return false; throw cause; }
+      finally { busy = false; if (closed) release(); }
+    },
+    close,
+  });
+}
+
 // Wait `ms` on the host clock; cancelling rejects at once.
 function pause(ms, signal, { set, clear }) {
   if (signal?.aborted) return Promise.reject(aborted());
@@ -338,13 +406,11 @@ export async function recordCanvasVideo({ canvas, render, frames, fps = 30, mime
   if (!type) throw fail('recorder-missing', 'This browser has no supported recording format.');
   if (audio && !fn(env.AudioContext)) throw fail('audio-missing', 'This browser cannot play the soundtrack into a recording.');
   const progress = event => { try { onProgress?.(normalizeProgress(event)); } catch { /* A host callback never breaks an export. */ } };
-  const timing = clock(timers), now = timers?.now ?? (() => globalThis.performance?.now?.() ?? Date.now());
+  const timing = clock(timers), now = clockNow(timers);
   if (signal?.aborted) throw aborted();
   progress({ stage: 'prepare' });
   const finisher = await createVideoFinisher(canvas, finish, { signal }), shown = finisher?.canvas ?? canvas;
-  let stream = shown.captureStream(0), track = stream.getVideoTracks?.()[0];
-  const manual = fn(track?.requestFrame);
-  if (!manual) { stream.getTracks?.().forEach(item => item.stop()); stream = shown.captureStream(fps); track = stream.getVideoTracks?.()[0]; }
+  const { stream, push } = captureFrames(shown, fps);
   let context, player, recorder;
   try {
     if (audio) {
@@ -366,19 +432,14 @@ export async function recordCanvasVideo({ canvas, render, frames, fps = 30, mime
     recorder.addEventListener('error', event => { failure ??= fail('recorder-failed', event?.error?.message ? `The recorder stopped: ${event.error.message}` : 'The recorder stopped.'); });
     await render(0, 0);
     if (signal?.aborted) throw aborted();
-    // A recording runs in real time: a finish that takes longer than a frame would drift from the sound, so refuse it up front.
-    if (finisher) {
-      let best = Infinity;
-      for (let attempt = 0; attempt < 3 && best > 1000 / fps; attempt++) { const before = now(); await finisher.apply(0, 0); best = Math.min(best, now() - before); }
-      if (best > 1000 / fps) throw fail('finish-too-slow', 'This browser records in real time and cannot keep up with this finish. Export without it, or use another browser.');
-    }
+    if (finisher) await checkFinishSpeed(finisher, fps, now);
     recorder.start(1000); player?.start();
     const started = now();
     for (let frame = 0; frame < frames; frame++) {
       if (frame) { await render(frame, frame / fps); await finisher?.apply(frame, frame / fps); }
       if (signal?.aborted) throw aborted();
       if (failure) throw failure;
-      if (manual) track.requestFrame();
+      push();
       progress({ stage: 'frame', frame: frame + 1, frames });
       await pause(started + (frame + 1) * 1000 / fps - now(), signal, timing);
     }

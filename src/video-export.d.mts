@@ -81,6 +81,34 @@ export type VideoFinisher = Readonly<{
 }>;
 /** The finish step on its own, for a host with its own encoder; null when the finish changes nothing. */
 export declare function createVideoFinisher(canvas: HTMLCanvasElement | OffscreenCanvas, finish?: VideoFinish | null, options?: { signal?: AbortSignal; createCanvas?: (width: number, height: number) => HTMLCanvasElement | OffscreenCanvas }): Promise<VideoFinisher | null>;
+export type LiveFinisher = Readonly<{
+  /** The latest finished frame, on a 2D canvas. */
+  canvas: HTMLCanvasElement | OffscreenCanvas;
+  readonly backend: 'webgpu' | 'cpu';
+  /** Frames finished since setup. */
+  readonly frames: number;
+  /** Frames skipped because the one before was still being finished. */
+  readonly dropped: number;
+  /** The stream to record; `draw` pushes each finished frame to it. Call it once. */
+  captureStream(): MediaStream;
+  /** Render, finish and push one frame. False when it was skipped or the finisher is closed. */
+  draw(seconds?: number): Promise<boolean>;
+  /** Release both canvases, after the frame in progress. */
+  close(): void;
+}>;
+/** Finish a live drawing loop while MediaRecorder films it; rejects with `finish-too-slow` before recording, null when the finish changes nothing. */
+export declare function createLiveFinisher(options: {
+  width: number;
+  height: number;
+  fps?: number;
+  /** Draw the picture. Leave words to `finish.overlay`. Frame 0 is drawn once more, for timing. */
+  render: (ctx: CanvasRenderingContext2D, frame: number, seconds: number) => void | Promise<void>;
+  finish?: VideoFinish | null;
+  /** Cancels setup, and later closes the finisher. */
+  signal?: AbortSignal;
+  timers?: ExportTimers;
+  createCanvas?: (width: number, height: number) => HTMLCanvasElement | OffscreenCanvas;
+}): Promise<LiveFinisher | null>;
 export type EncodedVideo = Readonly<{ engine: 'webcodecs'; blob: Blob; mime: string; container: VideoContainer; extension: VideoContainer; videoCodec: ExportVideoCodec; audioCodec: ExportAudioCodec | null; frames: number; fps: number; duration: number; bytes: number }>;
 export declare function encodeCanvasVideo(options: {
   mediabunny: MediabunnyLike;

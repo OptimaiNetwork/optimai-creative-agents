@@ -3000,6 +3000,34 @@ export type VideoFinisher = Readonly<{
 }>;
 /** The finish step on its own, for a host with its own encoder; null when the finish changes nothing. */
 export declare function createVideoFinisher(canvas: HTMLCanvasElement | OffscreenCanvas, finish?: VideoFinish | null, options?: { signal?: AbortSignal; createCanvas?: (width: number, height: number) => HTMLCanvasElement | OffscreenCanvas }): Promise<VideoFinisher | null>;
+export type LiveFinisher = Readonly<{
+  /** The latest finished frame, on a 2D canvas. */
+  canvas: HTMLCanvasElement | OffscreenCanvas;
+  readonly backend: 'webgpu' | 'cpu';
+  /** Frames finished since setup. */
+  readonly frames: number;
+  /** Frames skipped because the one before was still being finished. */
+  readonly dropped: number;
+  /** The stream to record; `draw` pushes each finished frame to it. Call it once. */
+  captureStream(): MediaStream;
+  /** Render, finish and push one frame. False when it was skipped or the finisher is closed. */
+  draw(seconds?: number): Promise<boolean>;
+  /** Release both canvases, after the frame in progress. */
+  close(): void;
+}>;
+/** Finish a live drawing loop while MediaRecorder films it; rejects with `finish-too-slow` before recording, null when the finish changes nothing. */
+export declare function createLiveFinisher(options: {
+  width: number;
+  height: number;
+  fps?: number;
+  /** Draw the picture. Leave words to `finish.overlay`. Frame 0 is drawn once more, for timing. */
+  render: (ctx: CanvasRenderingContext2D, frame: number, seconds: number) => void | Promise<void>;
+  finish?: VideoFinish | null;
+  /** Cancels setup, and later closes the finisher. */
+  signal?: AbortSignal;
+  timers?: ExportTimers;
+  createCanvas?: (width: number, height: number) => HTMLCanvasElement | OffscreenCanvas;
+}): Promise<LiveFinisher | null>;
 export type EncodedVideo = Readonly<{ engine: 'webcodecs'; blob: Blob; mime: string; container: VideoContainer; extension: VideoContainer; videoCodec: ExportVideoCodec; audioCodec: ExportAudioCodec | null; frames: number; fps: number; duration: number; bytes: number }>;
 export declare function encodeCanvasVideo(options: {
   mediabunny: MediabunnyLike;
@@ -4809,9 +4837,9 @@ saveBlob(video.blob, videoExportFilename(title, video.mime, { suffix: '· visual
 
 `probeVideoExport` resolves to `{ engine, container, mime, extension, videoCodec, audioCodec, recorderType, reason }`. With WebCodecs and the peer it tries MP4 (H.264, then VP9, AV1, HEVC; AAC, then Opus) before WebM (VP9, VP8, AV1; Opus), using the peer's `canEncodeVideo`/`canEncodeAudio` or the browser's `isConfigSupported`. `recorderType` is always the best MediaRecorder type; `reason` says why WebCodecs was skipped (`webcodecs-missing`, `muxer-missing` or `codec-missing`). Sides must be even and at most 4096 pixels.
 
-`encodeCanvasVideo` calls `render(frame, seconds)` for each frame, adds it with an exact timestamp and reports the shared progress shape (`prepare`, `frame` N of M, `export`, `ready`). It does not depend on playback, so it keeps working in a background tab and never drops a frame. Cancelling, a render error or an encoder error cancels the output, so a partial file is never returned; a file over `maxBytes` (128 MiB by default) is refused.
+`encodeCanvasVideo` calls `render(frame, seconds)` for each frame, adds it with an exact timestamp and reports the shared progress shape (`prepare`, `frame` N of M, `export`, `ready`). It keeps working in a background tab and never drops a frame. Cancelling or any error cancels the output, so a partial file is never returned; a file over `maxBytes` (128 MiB by default) is refused.
 
-`exportCanvasVideo` takes the probe and runs the path it chose with the same `render(frame, seconds)` contract, so a host writes one export. On the recorder path it calls `recordCanvasVideo`, which draws each frame and holds it for 1/fps of wall-clock time while MediaRecorder writes it. An `AudioBuffer` plays into the recording from frame 0, never through the speakers (`audioTracks` adds live tracks instead). The tab must stay visible, since hidden tabs slow timers. If WebCodecs fails mid-way (`encoder-failed`) and the probe named a recorder type, the export restarts once on the recorder; pass `fallback: false` to surface the error instead. The result's `engine` says which path made the file.
+`exportCanvasVideo` takes the probe and runs the path it chose with the same `render(frame, seconds)` contract. On the recorder path it calls `recordCanvasVideo`, which draws each frame and holds it for 1/fps of wall-clock time while MediaRecorder writes it. An `AudioBuffer` plays into the recording from frame 0, never through the speakers (`audioTracks` adds live tracks instead). The tab must stay visible, since hidden tabs slow timers. If WebCodecs fails mid-way (`encoder-failed`) and the probe named a recorder type, the export restarts once on the recorder; pass `fallback: false` to surface the error instead. The result's `engine` says which path made the file.
 
 Add `finish` to colour or print every frame of any export: a grade, then a LUT, then a print look, with the settings [`frame`](docs/runtimes.md#camera-and-video-frames-on-the-graphics-card) takes.
 
@@ -4820,7 +4848,17 @@ const video = await exportCanvasVideo({ probe, mediabunny, canvas, frames, fps: 
   finish: { grade: 'warm', lut: filmLut('golden'), amount: 0.7, print: null, pixels } });   // pixels: a shared createGpuPixelProcessor result (optional)
 ```
 
-Your `canvas` is left alone; the encoder reads a second 2D canvas, so an export carries on if the graphics card is lost and the CPU takes over. Without WebGPU the same finish runs on the CPU, slower. A recording runs in real time, so a finish that takes longer than one frame is refused before it starts (`finish-too-slow`); any other failure is `finish-failed`. `createVideoFinisher(canvas, finish)` is the same step for your own encoder: draw, `await finisher.apply(frame, seconds)`, read `finisher.canvas`.
+Your `canvas` is left alone; the encoder reads a second 2D canvas, so an export carries on if the graphics card is lost. Without WebGPU the same finish runs on the CPU, slower. A recording runs in real time, so a finish that takes longer than one frame is refused before it starts (`finish-too-slow`); any other failure is `finish-failed`. `createVideoFinisher(canvas, finish)` is the same step for your own encoder: draw, `await finisher.apply(frame, seconds)`, read `finisher.canvas`.
+
+To film a live loop, such as a preview that follows a playing `<audio>`, use `createLiveFinisher`:
+
+```js
+const live = await createLiveFinisher({ width: 1280, height: 720, fps: 30, finish, signal, render: ctx => drawPicture(ctx) });
+const recorder = new MediaRecorder(live.captureStream(), { mimeType });   // add your audio track to the stream first
+if (await live.draw(audio.currentTime)) preview.drawImage(live.canvas, 0, 0);   // on every tick of your loop
+```
+
+Setup times the finish and rejects with `finish-too-slow` before anything is recorded, so you can record without it and say so. A `draw` made while the last frame is still being finished is skipped and counted in `live.dropped`: the video loses a frame, never its sync. `close()`, or aborting `signal`, releases both canvases.
 
 A print look breaks up small text. Leave words out of `render` and draw them in `finish.overlay(ctx, frame, seconds)`, which runs on each finished frame. It may run more than once for a frame, so draw from its arguments. An overlay without a grade, LUT or print keeps the picture as it is. For Sound Canvas, see [sharp words](docs/MUSIC-MOTION.md#sharp-words-over-a-finish).
 
@@ -5054,9 +5092,9 @@ renderMusicReactiveFrame(canvas.getContext('2d'), {
 });
 ```
 
-The host owns the audio graph, file selection, playback, canvas, recording and disposal. Use one `MediaElementAudioSourceNode` per media element and route it to an analyser, speakers and a `MediaStreamAudioDestinationNode`. Full-song recording can combine `canvas.captureStream()` with a **clone** of the destination audio track. Stop cloned export tracks without destroying the reusable audio graph. Check `MediaRecorder.isTypeSupported()`, handle runtime encoder failures, wait for a real seek to the beginning, bound retained chunks, and discard a canceled or hidden-tab recording instead of presenting it as complete. If recording APIs are absent, provide preview and still export. The [`video-export`](docs/host-integration.md#export-video-with-webcodecs-or-the-recorder) module provides these recorder helpers (`chooseRecorderType`, `readMediaForExport`, `waitMediaReady`, `rewindMedia`, `waitForExportSetup`) and, with the optional `mediabunny` peer, a frame-by-frame WebCodecs path that does not depend on playback. For that path, decode the song to an `AudioBuffer` and read it with `createOfflineAnalyser` (`offline-analyser` subpath): it returns the same bytes a live analyser would show at each frame's time, so the export looks like playback, runs faster than real time and keeps going in a hidden tab. Pass `smoothingTimeConstant: 0` there too when the elapsed-time smoother runs after it.
+The host owns the audio graph, file selection, playback, canvas, recording and disposal. Use one `MediaElementAudioSourceNode` per media element and route it to an analyser, speakers and a `MediaStreamAudioDestinationNode`. To record a whole song, combine `canvas.captureStream()` with a **clone** of the destination audio track, and stop only the clone afterwards. Handle encoder failures, wait for a real seek to the beginning, bound retained chunks, and discard a canceled or hidden-tab recording. Without recording APIs, offer preview and still export. [`video-export`](docs/host-integration.md#export-video-with-webcodecs-or-the-recorder) has the recorder helpers (`chooseRecorderType`, `readMediaForExport`, `waitMediaReady`, `rewindMedia`, `waitForExportSetup`) and, with the optional `mediabunny` peer, a frame-by-frame WebCodecs path. For that path, decode the song to an `AudioBuffer` and read it with `createOfflineAnalyser` (`offline-analyser` subpath): it returns the bytes a live analyser would show at each frame's time, so the export looks like playback, runs faster than real time and keeps going in a hidden tab. Pass `smoothingTimeConstant: 0` there too when the elapsed-time smoother runs after it.
 
-`createMusicReactiveRenderer(song, { fps, look, intensity, title, artist, reducedMotion, beatSync })` does all of that in one object: `renderer.draw(ctx, frame)` reads the song at `frame / fps`, extracts features, runs the same flash-limited beat tracker and elapsed-time smoothing as playback, and draws the frame (width and height default to the canvas). `renderer.frames` covers the song. Draw frames in order; an earlier frame starts the smoothing again, so an export that restarts stays correct. Pass it as `render: frame => renderer.draw(ctx, frame)` with `audio: song` to `exportCanvasVideo`.
+`createMusicReactiveRenderer(song, { fps, look, intensity, title, artist, reducedMotion, beatSync })` does all of that in one object: `renderer.draw(ctx, frame)` reads the song at `frame / fps`, extracts features, runs the same flash-limited beat tracker and elapsed-time smoothing as playback, and draws the frame (width and height default to the canvas). `renderer.frames` covers the song. Draw frames in order; an earlier frame starts the smoothing again. Pass it as `render: frame => renderer.draw(ctx, frame)` with `audio: song` to `exportCanvasVideo`.
 
 ##### Sharp words over a finish
 
@@ -5068,7 +5106,7 @@ const video = await exportCanvasVideo({ probe, mediabunny, canvas, audio: song, 
   finish: { print: { look: 'riso', scale: 2 }, overlay: (ctx, frame) => renderer.draw(ctx, frame, { layer: 'words' }) } });
 ```
 
-Both passes share the frame's beats. Without `layer` a frame is drawn whole, as before. `renderMusicReactiveFrame` takes `layer` too, for a preview.
+Both passes share the frame's beats. Without `layer` a frame is drawn whole, as before. `renderMusicReactiveFrame` takes `layer` too, for a preview or for [filming a live one](docs/host-integration.md#export-video-with-webcodecs-or-the-recorder) with `createLiveFinisher`.
 
 ##### Beat sync (`beat-tracker`)
 

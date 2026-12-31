@@ -320,9 +320,9 @@ saveBlob(video.blob, videoExportFilename(title, video.mime, { suffix: '· visual
 
 `probeVideoExport` resolves to `{ engine, container, mime, extension, videoCodec, audioCodec, recorderType, reason }`. With WebCodecs and the peer it tries MP4 (H.264, then VP9, AV1, HEVC; AAC, then Opus) before WebM (VP9, VP8, AV1; Opus), using the peer's `canEncodeVideo`/`canEncodeAudio` or the browser's `isConfigSupported`. `recorderType` is always the best MediaRecorder type; `reason` says why WebCodecs was skipped (`webcodecs-missing`, `muxer-missing` or `codec-missing`). Sides must be even and at most 4096 pixels.
 
-`encodeCanvasVideo` calls `render(frame, seconds)` for each frame, adds it with an exact timestamp and reports the shared progress shape (`prepare`, `frame` N of M, `export`, `ready`). It does not depend on playback, so it keeps working in a background tab and never drops a frame. Cancelling, a render error or an encoder error cancels the output, so a partial file is never returned; a file over `maxBytes` (128 MiB by default) is refused.
+`encodeCanvasVideo` calls `render(frame, seconds)` for each frame, adds it with an exact timestamp and reports the shared progress shape (`prepare`, `frame` N of M, `export`, `ready`). It keeps working in a background tab and never drops a frame. Cancelling or any error cancels the output, so a partial file is never returned; a file over `maxBytes` (128 MiB by default) is refused.
 
-`exportCanvasVideo` takes the probe and runs the path it chose with the same `render(frame, seconds)` contract, so a host writes one export. On the recorder path it calls `recordCanvasVideo`, which draws each frame and holds it for 1/fps of wall-clock time while MediaRecorder writes it. An `AudioBuffer` plays into the recording from frame 0, never through the speakers (`audioTracks` adds live tracks instead). The tab must stay visible, since hidden tabs slow timers. If WebCodecs fails mid-way (`encoder-failed`) and the probe named a recorder type, the export restarts once on the recorder; pass `fallback: false` to surface the error instead. The result's `engine` says which path made the file.
+`exportCanvasVideo` takes the probe and runs the path it chose with the same `render(frame, seconds)` contract. On the recorder path it calls `recordCanvasVideo`, which draws each frame and holds it for 1/fps of wall-clock time while MediaRecorder writes it. An `AudioBuffer` plays into the recording from frame 0, never through the speakers (`audioTracks` adds live tracks instead). The tab must stay visible, since hidden tabs slow timers. If WebCodecs fails mid-way (`encoder-failed`) and the probe named a recorder type, the export restarts once on the recorder; pass `fallback: false` to surface the error instead. The result's `engine` says which path made the file.
 
 Add `finish` to colour or print every frame of any export: a grade, then a LUT, then a print look, with the settings [`frame`](./runtimes.md#camera-and-video-frames-on-the-graphics-card) takes.
 
@@ -331,7 +331,17 @@ const video = await exportCanvasVideo({ probe, mediabunny, canvas, frames, fps: 
   finish: { grade: 'warm', lut: filmLut('golden'), amount: 0.7, print: null, pixels } });   // pixels: a shared createGpuPixelProcessor result (optional)
 ```
 
-Your `canvas` is left alone; the encoder reads a second 2D canvas, so an export carries on if the graphics card is lost and the CPU takes over. Without WebGPU the same finish runs on the CPU, slower. A recording runs in real time, so a finish that takes longer than one frame is refused before it starts (`finish-too-slow`); any other failure is `finish-failed`. `createVideoFinisher(canvas, finish)` is the same step for your own encoder: draw, `await finisher.apply(frame, seconds)`, read `finisher.canvas`.
+Your `canvas` is left alone; the encoder reads a second 2D canvas, so an export carries on if the graphics card is lost. Without WebGPU the same finish runs on the CPU, slower. A recording runs in real time, so a finish that takes longer than one frame is refused before it starts (`finish-too-slow`); any other failure is `finish-failed`. `createVideoFinisher(canvas, finish)` is the same step for your own encoder: draw, `await finisher.apply(frame, seconds)`, read `finisher.canvas`.
+
+To film a live loop, such as a preview that follows a playing `<audio>`, use `createLiveFinisher`:
+
+```js
+const live = await createLiveFinisher({ width: 1280, height: 720, fps: 30, finish, signal, render: ctx => drawPicture(ctx) });
+const recorder = new MediaRecorder(live.captureStream(), { mimeType });   // add your audio track to the stream first
+if (await live.draw(audio.currentTime)) preview.drawImage(live.canvas, 0, 0);   // on every tick of your loop
+```
+
+Setup times the finish and rejects with `finish-too-slow` before anything is recorded, so you can record without it and say so. A `draw` made while the last frame is still being finished is skipped and counted in `live.dropped`: the video loses a frame, never its sync. `close()`, or aborting `signal`, releases both canvases.
 
 A print look breaks up small text. Leave words out of `render` and draw them in `finish.overlay(ctx, frame, seconds)`, which runs on each finished frame. It may run more than once for a frame, so draw from its arguments. An overlay without a grade, LUT or print keeps the picture as it is. For Sound Canvas, see [sharp words](./MUSIC-MOTION.md#sharp-words-over-a-finish).
 

@@ -19,7 +19,7 @@ import { createFlashLimiter, prefersReducedMotion } from '@optimai/creative-agen
 import { createAnalyserPump, createBeatTracker, estimateTempo } from '@optimai/creative-agents/beat-tracker';
 import type { Scene3DController } from '@optimai/creative-agents/scene-3d-runtime';
 import { createOfflineAnalyser } from '@optimai/creative-agents/offline-analyser';
-import { exportCanvasVideo, probeVideoExport } from '@optimai/creative-agents/video-export';
+import { createLiveFinisher, exportCanvasVideo, probeVideoExport } from '@optimai/creative-agents/video-export';
 import { createTransitionClip } from '@optimai/creative-agents/canvas-lab';
 import { createMusicReactiveRenderer } from '@optimai/creative-agents/music-reactive';
 import { createLyricsTrack, parseLyrics } from '@optimai/creative-agents/lyrics';
@@ -272,3 +272,13 @@ export const lyricFrame = createLyricsTrack(timed, { offset: -0.2 }).at(1.2, { b
 export const lyricVideo = (song: AudioBuffer) => createMusicReactiveRenderer(song, { lyrics: timed, lyricsOffset: 0.2 });
 // @ts-expect-error lyrics files are .lrc or .srt
 parseLyrics('WEBVTT', { format: 'vtt' });
+
+// A live loop filmed with a finish: `draw` says whether this tick made a frame.
+export async function filmLive(recorded: (stream: MediaStream) => void, seconds: number): Promise<number> {
+  const live = await createLiveFinisher({ width: 1280, height: 720, render: (ctx, frame) => ctx.fillRect(frame, 0, 1, 1), finish: { print: 'riso' } });
+  if (!live) return 0;
+  recorded(live.captureStream());
+  const made: boolean = await live.draw(seconds);
+  live.close();
+  return made ? live.frames : live.dropped;
+}
