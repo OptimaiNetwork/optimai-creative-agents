@@ -139,7 +139,7 @@ A broader host can add these reviewed runtime adapters:
 | Card previews | `card-preview` → `renderAgentPreview`, `createPreviewPlayer`, `getAgentPreview` | A small deterministic looping animation per agent (shapes only, nothing flashes), hover-to-play with a poster frame for reduced motion; Node, workers and the browser |
 | A/B compare | `compare` → `compareOutputs`, `compareImages`, `describeComparison`, `splitView`, `stepSplit` | How two results differ, in numbers and plain words, plus the clip and keyboard steps for a before/after slider; Node and browser |
 | Vertical reframe | `reframe` → `planReframe`, `planVideoReframe`, `reframeWindowAt`, `drawReframedFrame`, `drawReframeComparison`, `createReframeRenderer`, `prepareReframeExport`, `reframeOutputSize`, `reframeRecipeSettings` | A smooth, cut-aware moving 9:16, 4:5 or 1:1 crop that follows the subject or holds still per shot; Node and browser ([guide](./runtimes.md#vertical-reframe)) |
-| Perfect loop | `loop` → `findLoop`, `planVideoLoop`, `loopFrameAt`, `renderLoopFrame`, `drawLoopTimeline`, `createLoopRenderer`, `loopRecipeSettings`, `describeLoop`, `loopCrossfadeFor` | The in/out pair of a clip that repeats with the least visible jump, a crossfade only when the seam needs one, and a frame-exact renderer for `exportCanvasVideo`; Node and browser ([guide](./runtimes.md#perfect-loop)) |
+| Perfect loop | `loop` → `findLoop`, `planVideoLoop`, `loopFrameAt`, `renderLoopFrame`, `drawLoopTimeline`, `createLoopRenderer`, `loopRecipeSettings`, `describeLoop`, `loopRunOutput`, `loopCrossfadeFor` | The in/out pair of a clip that repeats with the least visible jump, a crossfade only when the seam needs one, and a frame-exact renderer for `exportCanvasVideo`; Node and browser ([guide](./runtimes.md#perfect-loop)) |
 | Progress | `progress` → `normalizeProgress`, `describeProgress`, `progressSteps`, `createProgressReporter`, `ENGINE_PROGRESS_STAGES` | One progress event shape from every engine, staged words for it and a stepper; Node and browser |
 | Model preparation | `model-setup` → `getModelSetupPolicy`, `createModelSetupController`, `describeModelSetup`, `formatBytes` | Automatic/manual/unsupported decision, one abortable setup state machine with byte progress, and readable sizes; host supplies the reviewed load and check calls |
 | Built-in browser writing | `builtin-writing-runtime` → `createBuiltinAgentRuntime`, `builtinSupport` | Validated written artifact from the browser's own language model (desktop Chrome or Edge); no dependency or SDK download ([guide](./runtimes.md#built-in-browser-writing)) |
@@ -428,11 +428,11 @@ for (const entry of evicted) URL.revokeObjectURL(entry.attachment);
 const { values, extra } = canvasLabRecipeValues(record.templateId, record.settings);   // Remix: v1 recipe values
 ```
 
-`record.hash` covers the template, canonical settings, seed, SDK version and input digest (not `createdAt` or `output`), so the same run gets the same hash in every browser. `digestInputs` uses SHA-256, or a 64-bit `h64:` hash without Web Crypto. `parseRunRecord` reads shared JSON and throws when its contents no longer match its hash; `verifyRunRecord` returns a boolean.
+`record.hash` covers the template, canonical settings, seed, SDK version and input digest (not `createdAt` or `output`), so the same run gets the same hash in every browser. Put what a creator compares in `output`, such as a loop's seam score ([`loopRunOutput`](./runtimes.md#perfect-loop)). `parseRunRecord` reads shared JSON and throws when its contents no longer match its hash; `verifyRunRecord` returns a boolean.
 
 `createRunHistory` keeps runs newest first and never twice: adding a hash it already has moves that run to the front. With `settleMs`, a run made within that time of the previous one replaces it, so a slider drag leaves one entry; `settle()` keeps the newest run (call it on export). Release each `evicted` attachment.
 
-Audio and video need no special path: `digestInputs` reads a clip above 128 KB by its type, size and first and last 64 KB (`MEDIA_DIGEST_WINDOW`), so a ten-minute song digests at once and the record stays stable. Pass `{ media: file, duration }` when you know the length in seconds (it joins the digest, to the millisecond), or `bounded: false` to read every byte. A change only in the middle of a long clip keeps its digest; that is the trade for not reading the whole file.
+`digestInputs` uses SHA-256, or a 64-bit `h64:` hash without Web Crypto. It reads audio and video above 128 KB by type, size and first and last 64 KB (`MEDIA_DIGEST_WINDOW`), so a long clip digests at once, but a change only in its middle goes unseen. Pass `{ media: file, duration }` when you know the length in seconds, or `bounded: false` to read every byte.
 
 To keep the strip across a reload, save it to Web Storage after each run and load it when the workspace opens:
 
@@ -450,9 +450,9 @@ loadRunHistory(history, sessionStorage, key, {
 // → { loaded, skipped, evicted, error }
 ```
 
-`saveRunHistory` never throws for storage: it trims the oldest runs to `maxChars`, halves the list each time a write is refused and names the last refusal in `error`. A thumbnail over 4 KB is left out of its run (`dropped`). `loadRunHistory` removes a broken save and keeps one written by a newer SDK (`error: 'RangeError'`); an `attachment` function that throws skips that run. Leave live-camera runs out of storage if a face should not outlive the page.
+`saveRunHistory` never throws for storage: it trims the oldest runs to `maxChars`, halves the list on each refused write and leaves out a thumbnail over 4 KB (`dropped`). `loadRunHistory` removes a broken save and keeps one from a newer SDK (`error: 'RangeError'`); an `attachment` function that throws skips that run. Leave live-camera runs out of storage if a face should not outlive the page.
 
-Underneath, `toJSON({ attachment })` gives plain JSON (preview URLs never go in unless mapped to a small value) and `fromJSON(value, { attachment })` reads it back, re-checking every record, skipping a changed or malformed one and returning the replaced runs as `evicted`. Loaded runs are settled, so a new run never replaces one.
+Underneath, `toJSON({ attachment })` gives plain JSON and `fromJSON(value, { attachment })` reads it back, skipping any changed or malformed record. Loaded runs are settled, so a new run never replaces one.
 
 For Remix, `canvasLabRecipeValues` turns canvas engine settings back into the template's v1 recipe values (engine names such as `push` become recipe names such as *camera move*) and returns the engine-only settings that differ from the defaults as `extra`; `runRecipeValues` does the same split for any template without aliases. A run record is provenance, not a manifest.
 

@@ -75,8 +75,12 @@ export declare function drawLoopTimeline(
 ): Readonly<{ span: Rect; fadeIn: Rect | null; fadeOut: Rect | null; seamX: number; headX: number }>;
 /** findLoop options (`minSeconds`, `maxSeconds`, `crossfade`) from saved recipe values (`length`, `seam`). */
 export declare function loopRecipeSettings(values?: { length?: string; seam?: string; crossfade?: string }): Readonly<{ minSeconds: number; maxSeconds: number; crossfade: LoopCrossfade }>;
-/** One plain sentence about a loop: length, in and out points, seam match and crossfade. */
-export declare function describeLoop(loop: Loop): string;
+/** A loop as a run record's `output` keeps it. */
+export type LoopRunOutput = Readonly<{ kind: 'loop'; start: number; end: number; duration: number; crossfade: number; score: number }>;
+/** The `output` of a loop's run record: shown beside the run, never hashed. */
+export declare function loopRunOutput(loop: Loop): LoopRunOutput;
+/** One plain sentence: length, in and out points, seam match and crossfade. `short`: a label such as "97% · clean cut". */
+export declare function describeLoop(loop: Loop | LoopRunOutput, options?: { short?: boolean }): string;
 /** Sample a loaded video (10 thumbnails a second, 48 px) and find its loop. */
 export declare function planVideoLoop(video: ReframeVideo, options?: Omit<ReframeSampleOptions, 'message'> & LoopOptions): Promise<Loop>;
 /** A render(frame, seconds) for exportCanvasVideo that seeks the loop's source times; `frames` is the count to export. */

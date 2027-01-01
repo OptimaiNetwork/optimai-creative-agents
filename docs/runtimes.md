@@ -88,7 +88,7 @@ context.drawImage(bitmap, area.x, area.y, area.width, area.height, 0, 0, 1080, 1
 
 ### Vertical reframe
 
-`@optimai/creative-agents/reframe` turns a landscape clip into a 9:16, 4:5 or 1:1 one that follows the subject. It plans once on small thumbnails (ten frames a second at 96 pixels wide is plenty), then draws every full frame with one `drawImage`.
+`@optimai/creative-agents/reframe` turns a landscape clip into a 9:16, 4:5 or 1:1 one that follows the subject. It plans once on small thumbnails, then draws each full frame with one `drawImage`.
 
 ```js
 import { planReframe, reframeOutputSize, reframeWindowAt, drawReframedFrame } from '@optimai/creative-agents/reframe';
@@ -100,15 +100,15 @@ canvas.width = size.width; canvas.height = size.height;
 drawReframedFrame(canvas.getContext('2d'), video, reframeWindowAt(plan, video.currentTime));
 ```
 
-Each frame names a target on the axis the crop can slide along. An explicit `subject: { x, y }` wins, then the area-weighted centre of `faces` (boxes as fractions, from any detector you already run), then the [focus-aware crop](#focus-aware-cropping) of its pixels or `focus` map. Frames that say nothing hold the last target, and a shot that opens blank starts on its first subject.
+Each frame names a target: an explicit `subject: { x, y }`, else the area-weighted centre of `faces` (boxes as fractions, from any detector), else the [focus-aware crop](#focus-aware-cropping) of its pixels or `focus` map. Frames that say nothing hold the last target, and a shot that opens blank starts on its first subject.
 
 The crop holds still while the target stays inside a dead zone around its centre (`deadZone`, 0.1 of the crop), follows through a One-Euro filter when it leaves (`minCutoff` 0.6 Hz, `beta` 12, see [landmark smoothing](#landmark-smoothing)), and never moves faster than `maxSpeed` (1.5 crop widths a second).
 
-Hard cuts are found by comparing neighbouring thumbnails ([`compareOutputs`](./host-integration.md#compare-two-results-with-a-beforeafter-slider)): a cut needs at least `cutChange` (0.25) of the pixels changed, structure below `cutSimilarity` (0.5), and that structure at least `cutContrast` (0.3) below the median of the two pairs either side, so a fast pan or drone shot is not a cut. Mark a frame `cut: true` or `cut: false` to override. At a cut the crop jumps to the new shot's subject, and `reframeWindowAt` never slides across it. `mode: 'hold'` keeps one crop per shot at the shot's median subject, for talking heads.
+A hard cut between neighbouring thumbnails ([`compareOutputs`](./host-integration.md#compare-two-results-with-a-beforeafter-slider)) needs at least `cutChange` (0.25) of the pixels changed, structure below `cutSimilarity` (0.5), and that structure `cutContrast` (0.3) below the median of the two pairs either side, so a fast pan is not a cut. `cut: true` or `cut: false` on a frame overrides it. At a cut the crop jumps to the new subject; `reframeWindowAt` never slides across it. `mode: 'hold'` keeps one crop per shot at the shot's median subject, for talking heads.
 
-The plan is frozen: `windows` (one `{ time, x, y, width, height, target, cut, shot }` per sample, fractions of the source), `cuts`, `shots`, `axis` (`x` for a wide source, `y` for a tall one, `null` when the aspects match) and `moving` (the share of steps in which the crop moved). `reframeOutputSize` gives even export sizes for video encoders, never upscaled, with the long side capped at `maxSide` (1920). Plans are limited to 18,000 samples (30 minutes at 10 fps).
+The plan holds `windows` (one crop per sample, as fractions of the source), `cuts`, `shots`, `axis` and `moving` (the share of steps in which the crop moved). `reframeOutputSize` gives even export sizes, never upscaled, with the long side capped at `maxSide` (1920). Plans take up to 18,000 samples (30 minutes at 10 fps).
 
-In a browser, `planVideoReframe(video, { aspect, mode, signal, onProgress })` does the sampling for you: it seeks a loaded `<video>` five times a second (at most 600 samples, so longer clips are sampled less often; clips up to five minutes), reads a 96-pixel thumbnail at each and plans with the video's real size. `reframeRecipeSettings(values)` maps the Vertical Reframe template's `aspect` and `framing` ("follow the subject" or "hold the centre") to plan options.
+In a browser, `planVideoReframe(video, { aspect, mode, signal, onProgress })` does the sampling: five 96-pixel thumbnails a second from a loaded `<video>` (at most 600, fewer a second for longer clips; up to five minutes). `reframeRecipeSettings(values)` maps the Vertical Reframe template's `aspect` and `framing` ("follow the subject" or "hold the centre") to plan options.
 
 ```js
 import { planVideoReframe, drawReframeComparison, reframeWindowAt, createReframeRenderer, prepareReframeExport, reframeOutputSize } from '@optimai/creative-agents/reframe';
@@ -134,11 +134,13 @@ Frame-by-frame encoders (WebCodecs) seek to the middle of every frame, so the ex
 `@optimai/creative-agents/loop` finds the stretch of a clip that repeats without a visible jump. `findLoop(frames, { minSeconds, maxSeconds })` scores every in/out pair on tiny luma thumbnails for the *seam* (SSIM-lite between the frame playback would show next and the loop's first frame) and *motion continuity* (the same score for the neighbours on both sides). Among near-equal pairs the shortest wins, so a periodic clip gives its true period. A seam below `cleanSeam` (0.9) gets a crossfade of 0.15–0.6 s, never more than a third of the loop; `crossfade: 'always' | 'never'` forces it.
 
 ```js
-import { planVideoLoop, loopFrameAt, renderLoopFrame, drawLoopTimeline, createLoopRenderer, describeLoop } from '@optimai/creative-agents/loop';
+import { planVideoLoop, loopFrameAt, renderLoopFrame, drawLoopTimeline, createLoopRenderer, describeLoop, loopRunOutput } from '@optimai/creative-agents/loop';
+import { createRunRecord } from '@optimai/creative-agents/run-record';
 import { exportCanvasVideo, probeVideoExport } from '@optimai/creative-agents/video-export';
 
 const loop = await planVideoLoop(video, { minSeconds: 2, maxSeconds: 6, signal }); // 10 thumbnails a second, 48 px
 describeLoop(loop); // "A 3.2 s loop from 1.4 s to 4.6 s: the seam matches 97%, so it repeats with a clean cut."
+createRunRecord({ templateId: 'perfect-loop', settings, output: loopRunOutput(loop) }); // the score rides along, unhashed
 const at = loopFrameAt(loop, seconds);          // { a, b, mix, toSeam }: source times for any output time
 renderLoopFrame(ctx, { a: video, b: partner, mix: at.mix }); // partner: a second element showing at.b
 drawLoopTimeline(ctx, loop, { y: 690, height: 12, time: seconds, sourceDuration: video.duration });
@@ -146,7 +148,7 @@ const renderer = createLoopRenderer({ loop, video, context: out.getContext('2d')
 await exportCanvasVideo({ probe: await probeVideoExport({ ...size, fps: 30, audio: false, mediabunny }), mediabunny, canvas: out, frames: renderer.frames, fps: 30, render: renderer.render, signal });
 ```
 
-With a crossfade of `c` seconds the loop plays from `start + c` to `end` and blends its last `c` seconds into `start … start + c`, so it lasts `period − c`. WebCodecs exports are frame-exact; the real-time recorder paces by the wall clock, so a slow seek can stretch a frame. A `finish` keeps the loop closed: its grain and dots hold still, so before encoding the seam changes no more than any other frame. A print look also needs a high `bitrate` (about 0.8 bits a pixel), or the encoder softens the grain through the loop and it snaps back at the seam. Loops are silent by design. `loopRecipeSettings(values)` maps the Perfect Loop template's `length` (short 0.8–3 s, medium 2–6 s, long 4–10 s) and `seam` choices. Limits: 900 samples and clips up to 60 seconds.
+With a crossfade of `c` seconds the loop plays from `start + c` to `end` and blends its last `c` seconds into `start … start + c`, so it lasts `period − c`. WebCodecs exports are frame-exact; the real-time recorder can stretch a frame on a slow seek. A `finish` keeps the loop closed, but give a print look a high `bitrate` (about 0.8 bits a pixel), or its grain softens through the loop and snaps back at the seam. Loops are silent. `describeLoop` also reads a stored `loopRunOutput`, and `{ short: true }` gives a thumbnail label ("97% · clean cut"), so a run list can compare takes. `loopRecipeSettings(values)` maps the Perfect Loop template's `length` (short 0.8–3 s, medium 2–6 s, long 4–10 s) and `seam` choices. Limits: 900 samples and clips up to 60 seconds.
 
 ### Pixel color grade
 
@@ -233,7 +235,7 @@ pixels.printBackend({ look: 'error diffusion' });           // 'cpu': Floyd–St
 await runCanvasLab('print', files, values, { signal, pixels }); // Print Shop on the GPU; output.pixelBackend says where
 ```
 
-**Bayer and blue noise match the CPU byte for byte, and so does riso for real ink pairs**; two riso inks that are almost the same colour can flip a rare cell, and halftone stays within one level. A 12-megapixel print took 30–50 ms per look in headless Chrome on an Apple GPU, against 0.6–1 s on the CPU. Floyd–Steinberg carries its error from cell to cell, so `print()` runs it on the CPU. A failed pass is redone on the CPU too, unless `fallback` is `false`. `planPrintGrain`, `printToneLevels` and `printDarkTable` from `print` are the steps both paths share.
+**Bayer and blue noise match the CPU byte for byte, and so does riso for real ink pairs**; two riso inks that are almost the same colour can flip a rare cell, and halftone stays within one level. Floyd–Steinberg carries its error from cell to cell, so `print()` runs it on the CPU. A failed pass is redone on the CPU too, unless `fallback` is `false`. `planPrintGrain`, `printToneLevels` and `printDarkTable` from `print` are the steps both paths share.
 
 ### Camera and video frames on the graphics card
 
@@ -774,11 +776,11 @@ const preview = prepareSplatPreview(bytes, { budget: 120_000 }); // read + reduc
 drawSplatPreview(canvas, preview, { ...SPLAT_VIEWS.isometric, yaw: slider.valueAsNumber, up: '-y', background: '#151719' });
 ```
 
-`prepareSplatPreview` returns the reduced `splats`, their `bounds`, the file's `count`, how many are `shown`, and its `format`, `shade` and `harmonics`. `drawSplatPreview` draws at the canvas's own size into any 2D canvas (an `OffscreenCanvas` works too) and returns the render counts plus `ms`. Shrink the canvas for a quick draft while a slider moves, then redraw at full size when it stops. `SPLAT_VIEWS` names the four turntable views (`isometric`, `front`, `side`, `top`) that match the 3D stage's camera buttons.
+`drawSplatPreview` draws at the size of any 2D canvas (an `OffscreenCanvas` works too) and returns the render counts plus `ms`. Shrink the canvas for a quick draft while a slider moves, then redraw at full size when it stops. `SPLAT_VIEWS` names four turntable views: `isometric`, `front`, `side` and `top`.
 
 #### Live splats on the GPU (optional Spark peer)
 
-The still above needs nothing. For a splat you can orbit at full frame rate, the 3D stage hands it to [Spark](https://sparkjs.dev/) (MIT, World Labs), an optional pinned peer: `npm install --save-exact @sparkjsdev/spark@2.4.0`. Spark 2.4 needs `three >=0.180.0`, which the pinned `three@0.186.1` meets. It has no install script and no dependencies, and its module (WASM inlined) is about 2.7 MB minified, roughly 1 MB gzipped, so load it only when a splat arrives.
+The still above needs nothing. For a splat you can orbit at full frame rate, the 3D stage hands it to [Spark](https://sparkjs.dev/) (MIT, World Labs), an optional pinned peer: `npm install --save-exact @sparkjsdev/spark@2.4.0`. Spark 2.4 needs `three >=0.180.0`, which the pinned `three@0.186.1` meets. Its module is about 2.7 MB minified (1 MB gzipped), so load it only when a splat arrives.
 
 ```js
 import { createScene3DStage } from '@optimai/creative-agents/scene-3d-runtime';
@@ -789,7 +791,7 @@ const result = await stage.importSplat(bytes, file.name, { spark, budget: 150_00
 stage.splatUp('z');                                              // which capture axis points up; the camera refits
 ```
 
-`importSplat` validates and budgets the bytes with `prepareSplatPreview` first (pass a preview you already made to skip the second read), so Spark only ever parses the compact `.splat` this package wrote: never the raw file, never a URL. The subject is turned upright (`up` defaults to `-y` for trainer captures and `y` for point clouds), scaled to the stage and stood on the floor. Splats keep the light they were captured in, so lighting presets and material overrides do not apply. A newer import, a demo or `dispose()` cancels a pending import, and a Spark failure leaves the previous subject in place. When the peer is missing, `importSplat` throws an install message: catch it and keep the `drawSplatPreview` still. A host that bundles Spark can pass it once as `Spark` in the runtime given to `createScene3DStageWithRuntime`. `configuration()` records the splat's `count`, `shown`, `format` and `up`, not its data.
+`importSplat` validates and budgets the bytes with `prepareSplatPreview` first (or takes a preview you already made), so Spark only ever parses the compact `.splat` this package wrote, never the raw file or a URL. The subject is turned upright (`up` defaults to `-y` for trainer captures and `y` for point clouds), scaled to the stage and stood on the floor. Splats keep the light they were captured in, so lighting presets and material overrides do not apply. A newer import, a demo or `dispose()` cancels a pending import, and a Spark failure leaves the previous subject in place. When the peer is missing, `importSplat` throws an install message: catch it and keep the `drawSplatPreview` still. A host that bundles Spark can pass it once as `Spark` in the runtime given to `createScene3DStageWithRuntime`. `configuration()` records the splat's `count`, `shown`, `format` and `up`, not its data.
 
 ## Camera effects and face-driven avatars
 
@@ -971,7 +973,7 @@ const { results, unmatched } = index.search('the red car');
 
 **Embeddings.** The same index takes vectors from any image–text embedding model (CLIP-style: one vector per image, one per query). Name the model (`createAssetIndex({ model: 'name@revision' })`), add each image's `vector`, and search with the query's: `index.search('a cat asleep', { vector })`. Cosine similarity is blended with the hints (`vectorWeight`, default 0.7, or 0.4 for searches made only of look words), results gain `similarity`, and nothing is `unmatched`. Vectors are normalized and must all have one length. `toJSON()` stores them as base64 float32; `loadAssetIndex(saved, { model })` drops vectors made by any other model, so they are never compared with new ones, and those assets stay searchable by look and name.
 
-**Limits.** At most 5,000 assets per index, 2,048-number vectors, 200-character queries and 16 hints and words. Signatures are about 0.5 KB each as JSON. Look search understands color, tone and shape only; it cannot tell a car from a tomato. For that, add meaning.
+**Limits.** At most 5,000 assets per index, 2,048-number vectors, 200-character queries and 16 hints and words. Signatures are about 0.5 KB each as JSON. Look search understands color, tone and shape only; to tell a car from a tomato, add meaning.
 
 ### Search by meaning
 
@@ -1001,8 +1003,6 @@ const { results } = index.search(query, { vector: await embedder.embedText(query
 **How meaning and looks combine.** Pass `calibrate: siglipMatchChance` to `search`. Each picture's match chance counts relative to the best one in the index, blended with the look and name hints (`vectorWeight`: 0.7 by default, 0.4 when every word is a color, tone or shape word). `similarity` on each result is the raw cosine; `siglipMatchChance(similarity)` is a 0–1 chance a UI can show.
 
 **The weights are pinned and verified** by `createVerifiedModelCache`, exactly as for depth. If a half fails to start on WebGPU it moves once to WebAssembly with q8 weights, unless you asked for that half's `device: 'webgpu'`. `assetEmbedderPlan` refuses q8 on WebGPU, which returned the same vector for every picture in ONNX Runtime Web 1.31.1. Calls queue one at a time across both halves, because its WebGPU backend refuses overlapping runs of different sessions. Errors are `AssetEmbedderError` with a stable `code`.
-
-**Measured** in headless Chrome on a 10-core Mac, with 20 illustrated scenes and 12 plain searches: the right picture came first for 12 of 12. Pictures took 108 ms each on WebGPU (0.9 s on WebAssembly) and searches about 0.3 s.
 
 **License.** SigLIP's weights are Apache-2.0 (Google). The ONNX export repository states no licence of its own; credit Google's Apache-2.0 notice wherever you list third-party models.
 

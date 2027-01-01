@@ -221,10 +221,22 @@ export function loopRecipeSettings(values = {}) {
   return Object.freeze({ minSeconds, maxSeconds, crossfade });
 }
 
-/** One sentence about a loop for the host's status line. */
-export function describeLoop(loop) {
-  checkLoop(loop);
+const checkSummary = loop => { checkLoop(loop); if (!Number.isFinite(loop.score)) throw new TypeError('Use a loop from findLoop, or its loopRunOutput.'); };
+/**
+ * What a run record keeps about a loop, for `createRunRecord({ output })`: flat numbers, never part of the run's hash,
+ * and enough for `describeLoop` to say the same words about a stored run as about the loop itself.
+ */
+export function loopRunOutput(loop) {
+  checkSummary(loop);
+  const { start, end, duration, crossfade, score } = loop;
+  return Object.freeze({ kind: 'loop', start, end, duration, crossfade, score });
+}
+
+/** One sentence about a loop (or a stored `loopRunOutput`) for the host's status line; `short` gives a label for a thumbnail. */
+export function describeLoop(loop, { short = false } = {}) {
+  checkSummary(loop);
   const percent = value => `${Math.round(clamp01(value) * 100)}%`, seconds = value => `${round(value, 1)} s`;
+  if (short) return `${percent(loop.score)} · ${loop.crossfade ? `${seconds(loop.crossfade)} crossfade` : 'clean cut'}`;
   const where = `${seconds(loop.duration)} loop from ${seconds(loop.start)} to ${seconds(loop.end)}`;
   if (!loop.crossfade) return `A ${where}: the seam matches ${percent(loop.score)}, so it repeats with a clean cut.`;
   return `A ${where}: the seam matches ${percent(loop.score)}, so a ${seconds(loop.crossfade)} crossfade hides the jump.`;

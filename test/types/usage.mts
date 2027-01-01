@@ -35,7 +35,7 @@ import { runCanvasLab } from '@optimai/creative-agents/canvas-lab';
 import { prepareCreativeAgentTask } from '@optimai/creative-agents/agent-runtime';
 import { createReframeRenderer, drawReframeComparison, drawReframedFrame, planReframe, planVideoReframe, prepareReframeExport, reframeOutputSize, reframeRecipeSettings, reframeWindowAt, type ReframePlan } from '@optimai/creative-agents/reframe';
 import { decodeMediaAudio, seekMedia } from '@optimai/creative-agents/video-export';
-import { createLoopRenderer, describeLoop, drawLoopTimeline, findLoop, loopFrameAt, loopRecipeSettings, planVideoLoop, renderLoopFrame, type Loop } from '@optimai/creative-agents/loop';
+import { createLoopRenderer, describeLoop, drawLoopTimeline, findLoop, loopFrameAt, loopRecipeSettings, loopRunOutput, planVideoLoop, renderLoopFrame, type Loop, type LoopRunOutput } from '@optimai/creative-agents/loop';
 import { checkConstrainedSchema, maxJsonLength, writingFormat } from '@optimai/creative-agents/writing-schema';
 import { PRINT_DOTS, printPixels, printScreen, resolvePrint, type PrintDot } from '@optimai/creative-agents/print';
 import { PRINT_REGISTERS } from '@optimai/creative-agents/canvas-lab';
@@ -252,7 +252,10 @@ export async function perfectLoop(video: HTMLVideoElement, partner: HTMLVideoEle
   await renderer.render(0, 0); renderer.close();
   // @ts-expect-error seams are auto, always or never
   findLoop([], { crossfade: 'sometimes' });
-  return `${describeLoop(loop)} ${quick.period} ${marks.seamX} ${renderer.frames}`;
+  const kept: LoopRunOutput = loopRunOutput(loop);
+  // @ts-expect-error a label is short or a sentence, not a length
+  describeLoop(kept, { short: 12 });
+  return `${describeLoop(loop)} ${describeLoop(kept, { short: true })} ${quick.period} ${marks.seamX} ${renderer.frames}`;
 }
 
 // Print Shop paper and screen: a turned line screen on cream paper, and a riso in perfect register.

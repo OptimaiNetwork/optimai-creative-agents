@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { LOOP_DEFAULTS, LOOP_LENGTHS, LOOP_SEAMS, createLoopRenderer, describeLoop, drawLoopTimeline, findLoop, loopCrossfadeFor, loopFrameAt, loopRecipeSettings, planVideoLoop, renderLoopFrame } from '../src/loop.mjs';
+import { LOOP_DEFAULTS, LOOP_LENGTHS, LOOP_SEAMS, createLoopRenderer, describeLoop, drawLoopTimeline, findLoop, loopCrossfadeFor, loopFrameAt, loopRecipeSettings, loopRunOutput, planVideoLoop, renderLoopFrame } from '../src/loop.mjs';
+import { createRunHistory, createRunRecord, parseRunRecord } from '../src/run-record.mjs';
 import { AGENT_CATALOG, getAgentInputPolicy, getAgentTemplate, validateAgentWorkspace } from '../src/index.mjs';
 import { getAgentFieldRoles } from '../src/form-schema.mjs';
 import { describeAgentOutput } from '../src/accessibility.mjs';
@@ -165,6 +166,21 @@ test('recipe values map to search settings, and every saved choice finds a loop'
   }
   assert.match(describeLoop(findLoop(frames, loopRecipeSettings({}))), /^A 2\.5 s loop from .+: the seam matches 100%, so it repeats with a clean cut\.$/);
   assert.match(describeLoop(findLoop(clip(drift))), /crossfade hides the jump\.$/);
+});
+
+test('a run record carries the loop score as output: the same words after storage, never in the hash', () => {
+  const clean = findLoop(clip(orbit(2.5), 12), loopRecipeSettings({})), blended = findLoop(clip(drift));
+  const record = loop => createRunRecord({ templateId: 'perfect-loop', settings: { length: 'medium', seam: 'crossfade when needed' }, sdkVersion: '0.7.0', output: loop && loopRunOutput(loop) });
+  assert.equal(record(clean).hash, record(blended).hash); assert.equal(record(clean).hash, record().hash);
+  const history = createRunHistory(), reopened = createRunHistory();
+  history.add(record(blended)); reopened.fromJSON(JSON.stringify(history.toJSON()));
+  assert.equal(describeLoop(reopened.list()[0].record.output), describeLoop(blended));
+  assert.deepEqual(parseRunRecord(JSON.stringify(record(clean))).output, loopRunOutput(clean));
+  assert.equal(describeLoop(clean, { short: true }), '100% · clean cut');
+  assert.match(describeLoop(loopRunOutput(blended), { short: true }), /^\d{1,3}% · 0\.\d s crossfade$/);
+  // A record from another tool, or one without a score, is refused rather than described as "NaN%".
+  for (const bad of [undefined, { kind: 'snapshot' }, { ...loopRunOutput(clean), score: undefined }]) assert.throws(() => describeLoop(bad), TypeError);
+  assert.throws(() => loopRunOutput({ ...clean, score: NaN }), TypeError);
 });
 
 /** A video element stand-in: seeking fires `seeked` on a later task; `picture(time)` is what it shows. */
