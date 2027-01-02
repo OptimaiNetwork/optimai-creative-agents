@@ -64,6 +64,8 @@ A good first contribution: a new riso ink pair for Print Shop or a new film look
 2. Add the key to the `FilmLook` type in `src/lut.d.mts` and to the `film` list in `runLocalTool`'s comment in `src/browser-runtime.d.mts`. Image Finish reads the table, so the look is accepted with no other change.
 3. Run `node --test test/looks.test.mjs`. It checks that the look keeps a grey ramp in order, keeps most of the tonal range and has its own title.
 
+**For a new film look, and for any look you change on purpose,** run `node scripts/check-expected.mjs`. It updates what the [browser check page](./examples/check/README.md) expects.
+
 **Then write one test of your own** in `test/looks.test.mjs` that pins what makes your look itself, so a later change can't flatten it. Copy this shape and change the colour and the check:
 
 ```js

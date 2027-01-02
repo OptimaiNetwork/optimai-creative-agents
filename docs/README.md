@@ -14,6 +14,7 @@ Start with a **recipe** when an existing template already does the job. A recipe
 | Run a browser tool or add optional local AI | [Runtime guide](./runtimes.md) | The correct API, requirements and output for each runtime |
 | Try every canvas and vision agent in a browser | [Agent Playground](../examples/playground/README.md) | Forms built from the catalog, real runs, share links |
 | See what each operation costs on a device | [Benchmarks](./benchmarks.md) | A benchmark page and a published ms/op table |
+| Check the looks and video exports in a browser | [Browser check](../examples/check/README.md) | A pass/fail table to paste into an issue |
 | Start a small app of your own | [Starter kits](./quickstart.md#start-an-app-from-a-starter-kit) | A runnable poster app, music visualizer, camera filter or MCP server in `apps/` |
 | Embed recipes in your own application | [Host integration](./host-integration.md) | Validation, reviewed dispatch, selected inputs and portable export |
 | Connect an MCP client | [MCP adapter](./mcp.md) | A local stdio server that prepares recipes and can explicitly run local writing |

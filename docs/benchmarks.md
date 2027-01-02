@@ -78,4 +78,6 @@ Headless Chrome on a 10-core Mac laptop, run on 2026-11-16 (one run, other apps 
 - Analysis steps (focus map, palette) cost the same at any size because they read a thumbnail.
 - Title fitting is effectively free.
 
+To check that the results are right on a device, not only how fast they are, use the [browser check page](../examples/check/README.md).
+
 To add your device, run the page, paste the table under a new heading with the browser, OS, core count and date, and open a pull request.
